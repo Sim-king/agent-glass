@@ -43,7 +43,7 @@
   --spring: cubic-bezier(.3, 1.45, .5, 1);
   --ease: cubic-bezier(.23, 1, .32, 1);
   --ease-out: cubic-bezier(.23, 1, .32, 1);
-  font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
+  font-family: 'SF Pro Text', 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', '苹方-简', 'Microsoft YaHei UI', sans-serif;
   font-size: 14px;
 }
 
@@ -1084,7 +1084,8 @@ main:hover::-webkit-scrollbar-thumb,
 }
 .trend-key { display: inline-flex; align-items: center; gap: 4px; }
 .trend-key i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; }
-.model-trend .trend-key { max-width: 100%; overflow-wrap: anywhere; }
+.trend-key { max-width: 100%; overflow-wrap: anywhere; }
+.trend-legend { min-width: 0; }
 .trend-bars {
   height: 94px;
   display: flex;
@@ -1116,8 +1117,13 @@ main:hover::-webkit-scrollbar-thumb,
   border-bottom: 1px solid var(--line);
   overflow: hidden;
 }
-.trend-bar span { width: 100%; display: block; flex: none; min-height: 2px; }
-.trend-bar span:last-child { border-radius: 3px 3px 0 0; }
+.trend-fill { width: 100%; display: block; flex: none; min-height: 0; border-radius: 3px 3px 0 0; }
+.trace-usage .trend-date { position: relative; }
+.trace-usage .trend-date::before {
+  content: ''; position: absolute; top: -5px; left: calc(50% - 2px);
+  width: 4px; height: 4px; border-radius: 50%; background: var(--accent);
+}
+.trend-column:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .trend-date { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
 
 .chart-color-0 { background: var(--donut-0); }
@@ -1501,12 +1507,17 @@ th.col-active, td.col-active { background: var(--hover); }
 :root[data-mode=float][data-shaded=true] .overview,
 :root[data-mode=float][data-shaded=true] main,
 :root[data-mode=float][data-shaded=true] footer,
-:root[data-mode=float][data-shaded=true] .edge,
+:root[data-mode=float][data-shaded=true] .edge:is(.n,.s),
 :root[data-mode=float][data-shaded=true] .brand > div,
 :root[data-mode=float][data-shaded=true] #cleanup,
 :root[data-mode=float][data-shaded=true] #refresh,
 :root[data-mode=float][data-shaded=true] #settings { display: none !important; }
-:root[data-mode=float][data-shaded=true] header.top { height: 50px; padding: 0; gap: 8px; }
+:root[data-mode=float][data-shaded=true] header.top { height: 50px; padding: 0; gap: 6px; }
+:root[data-mode=float][data-shaded=true] .edge { cursor: ew-resize; }
+:root[data-mode=float][data-shaded=true] .tools { gap: 1px; }
+:root[data-mode=float][data-shaded=true] .tools button { width: 25px; height: 26px; padding: 0; justify-content: center; }
+:root[data-mode=float][data-shaded=true] #pin-float span { display: none; }
+:root[data-mode=float][data-shaded=true] #frame { padding: 0 9px; }
 :root[data-mode=float][data-shaded=true] .brand { flex: none; }
 :root[data-mode=float][data-shaded=true] .shade-strip { display: flex; }
 
@@ -3864,10 +3875,14 @@ button.hm-cell:not(:disabled):active { transform: scale(1.06); }
   gap: 6px;
 }
 .shade-chip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   flex: 1 1 0;
   min-width: 0;
   height: 28px;
-  padding: 0 9px;
+  padding: 0 6px;
   border-radius: 9px;
   font-size: 12.5px;
   font-weight: 700;
@@ -3882,6 +3897,9 @@ button.hm-cell:not(:disabled):active { transform: scale(1.06); }
   cursor: pointer;
   transition: background .15s ease, transform .12s ease;
 }
+.shade-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg); font-weight: 550; }
+.shade-value { flex: none; font-variant-numeric: tabular-nums; }
+.shade-chip[data-kind=ssh] { flex-grow: 1.22; }
 .shade-chip:hover {
   background: var(--sticky-bg);
 }

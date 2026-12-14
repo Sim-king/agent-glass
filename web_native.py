@@ -300,7 +300,11 @@ def install(window,bridge,icon_path,start_hidden=False):
             if mode_state['mode']=='popover':
                 return
             if mode_state['shaded'] and edge is not None:
-                return
+                # A compact strip has fixed height. Map corners to horizontal
+                # native hit targets instead of entering vertical size mode.
+                if edge not in ('w','e','nw','ne','sw','se'):
+                    return
+                edge=edge[-1]
             if win32api.GetAsyncKeyState(1)&0x8000:
                 # Delegate title dragging and edge resizing to the Windows move loop. It
                 # follows mouse messages rather than a 16 ms application timer.
@@ -493,9 +497,12 @@ def install(window,bridge,icon_path,start_hidden=False):
                 pass
 
         def _save_mode_geom(mode_name):
-            if mode_state['shaded']:return
             cur_dpi=ctypes.windll.user32.GetDpiForWindow(wintypes.HWND(hwnd)) or 96
             lw=round(form.Width*96/cur_dpi);lh=round(form.Height*96/cur_dpi)
+            if mode_state['shaded']:
+                # A width change must not replace the expanded height with 50.
+                if mode_name!='float':return
+                lh=mode_state['unshaded_height']
             if mode_name=='main' and lw<480:return
             if mode_name in ('float','popover') and lw>440:return
             key='mainGeometry' if mode_name=='main' else 'floatGeometry'

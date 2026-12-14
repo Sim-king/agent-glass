@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 import monitor
 from antigravity_quota import read_antigravity_quota
-from heatmap_cache import HeatmapStore
+from heatmap_cache import HeatmapStore, source_failures
 from model_identity import model_key, model_name
 from refresh_tasks import RefreshTasks
 from server_occupancy import classify_occupancy
@@ -230,6 +230,8 @@ def _format_ssh_row(profile: Any) -> dict[str, Any]:
         'updated': updated,
         'updated_ts': float(r['timestamp']) if _finite_number(r.get('timestamp')) else None,
         'health': _ssh_health(title),
+        'online': good,
+        'login_warning': warning,
         'history': history,
         'history_metric': history_metric,
         'login': recent_login,
@@ -555,7 +557,7 @@ class HeadlessService:
         self._low_quota_active: set[tuple[str, str]] = set()
         self.token_reader = token_reader or TokenStatsReader()
         self._heatmap_store = (
-            HeatmapStore(reader_factory=lambda: self.token_reader, read_only=self._preview)
+            HeatmapStore(read_only=self._preview)
             if (readers is None and (configure_config or self._preview))
             else None
         )
@@ -726,7 +728,7 @@ class HeadlessService:
                         readers.pop('antigravity_quota', None)
                 if 'antigravity_quota' in readers:
                     self._antigravity_last_attempt = now
-                if 'heatmap' in readers and self._heatmap_store is not None and not self._heatmap_store.needs_backfill():
+                if 'heatmap' in readers and self._heatmap_store is not None and not self._heatmap_store.due(force=force):
                     readers.pop('heatmap', None)
         self._refresh_tasks.request(readers)
         if sources is None and not self._preview and self._profiles:
@@ -1027,15 +1029,15 @@ class HeadlessService:
         ssh_lines: list[str] = []
         healthy = 0
         unknown = 0
-        login_warning = False
+        login_warnings = 0
         if self._profiles:
             for profile in list(self._profiles.profiles):
                 row = _format_ssh_row(profile)
                 ssh.append(row)
                 st = row['state']
-                online = st == '连接正常' or st.startswith('会话正常')
+                online = row['online']
                 healthy += int(online)
-                login_warning = login_warning or (online and st != '连接正常')
+                login_warnings += int(row['login_warning'])
                 unknown += int(any(w in st for w in ('检测', '过期', '未知')))
                 occ_short = (row.get('occupancy') or {}).get('short') or ''
                 occ_part = f' · {occ_short}' if online and occ_short else ''
@@ -1043,7 +1045,7 @@ class HeadlessService:
         total_ssh = len(ssh)
         ssh_level = (
             'ok'
-            if healthy == total_ssh and total_ssh and not login_warning
+            if healthy == total_ssh and total_ssh and not login_warnings
             else 'warn'
             if healthy
             else 'unknown'
@@ -1051,8 +1053,8 @@ class HeadlessService:
             else 'danger'
         )
         ssh_badge = f'{healthy}/{total_ssh} 在线' if ssh_level != 'unknown' else (f'{total_ssh} 台待确认' if total_ssh else '待检测')
-        if login_warning:
-            ssh_badge += ' · 注意'
+        if login_warnings:
+            ssh_badge += f' · {login_warnings} 台登录异常'
         sections['ssh'] = {
             'summary': '\n'.join(ssh_lines) or '正在读取服务器',
             'badge': ssh_badge,
@@ -1078,7 +1080,10 @@ class HeadlessService:
             }
 
         heatmap = (
-            self._heatmap_store.snapshot(recent_days=token_data.get('days') or [])
+            self._heatmap_store.snapshot(
+                recent_days=token_data.get('days') or [],
+                failed_sources=source_failures(tokens)[0] if tokens else None,
+            )
             if self._heatmap_store is not None
             else {'ready': False, 'days': [], 'active_days': 0, 'streak': 0, 'total': 0}
         )
@@ -1091,6 +1096,7 @@ class HeadlessService:
             'antigravity': antigravity,
             'ssh': ssh,
             'sources_health': sources_health,
+            'stale_after': {key: self._stale_threshold(key) for key, _ in HEALTH_SOURCES},
             'errors': {k: str(v) for k, v in errors.items() if v},
             'footer': footer,
             'refreshing': refreshing,

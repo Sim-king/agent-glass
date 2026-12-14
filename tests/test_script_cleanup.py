@@ -107,30 +107,57 @@ class ScriptCleanupTests(unittest.TestCase):
             self.assertEqual(result['browser_skipped'],['chrome'])
             self.assertTrue((root/'cache').exists())
 
-    def test_direct_bridge_is_single_flight_and_preview_is_disabled(self):
+    def test_browser_launch_stops_remaining_files_and_empty_dirs(self):
+        with self.fixture() as d:
+            root=Path(d).resolve()
+            chrome=root/'chrome'; chrome.mkdir()
+            other=root/'other'; other.mkdir()
+            (chrome/'empty').mkdir()
+            for i in range(4): (chrome/str(i)).write_text('sample')
+            (other/'item').write_text('test')
+            plan=scan_script(_roots=[('chrome',chrome),('user',other)],_running=set())
+            active=set();seen=[]
+            def fake_delete(path,*a,**kw):
+                seen.append(path.parent)
+                active.add('chrome')
+                return 1
+            done=execute_script(plan,_running=lambda:active,_delete=fake_delete)
+            self.assertEqual(seen,[chrome,other])
+            self.assertEqual(done['skipped'],3)
+            self.assertEqual(done['browser_skipped'],['chrome'])
+            self.assertTrue((chrome/'empty').is_dir())
+
+    def test_confirmed_bridge_is_single_flight_and_preview_is_disabled(self):
         entered=threading.Event();release=threading.Event();calls=[]
-        def fake(progress):
+        def fake(plan,progress):
             calls.append(1);entered.set();release.wait(3)
             value={'count':2,'bytes':8,'skipped':0,'current':'完成','categories':{},'browser_skipped':[]}
             progress(value);return value
         bridge=Bridge(MagicMock())
         with self.assertRaisesRegex(ValueError,'预览模式'):
-            Bridge(MagicMock(),preview=True).action('cleanup_start')
+            Bridge(MagicMock(),preview=True).action('cleanup_execute_start',{'token':'test'})
+        with patch('script_cleanup.clean_script_now', side_effect=AssertionError('unconfirmed cleanup')):
+            with self.assertRaises(ValueError):bridge.action('cleanup_start')
         with self.assertRaisesRegex(ValueError,'不接受路径'):
-            bridge.action('cleanup_start',{'path':'C:/Users'})
-        with patch('script_cleanup.clean_script_now',side_effect=fake):
-            self.assertEqual(bridge.action('cleanup_start')['state'],'running')
-            self.assertTrue(entered.wait(2));self.assertEqual(bridge.action('cleanup_start')['state'],'running')
+            bridge.action('cleanup_execute_start',{'path':'C:/Users'})
+        with patch('script_cleanup.script_roots',return_value=[]), patch('script_cleanup.execute_script',side_effect=fake):
+            scan=bridge.action('cleanup_scan',{'mode':'script'})
+            args={'token':scan['token']}
+            self.assertEqual(bridge.action('cleanup_execute_start',args)['state'],'running')
+            self.assertTrue(entered.wait(2))
+            with self.assertRaisesRegex(ValueError,'正在进行'):bridge.action('cleanup_execute_start',args)
             with self.assertRaisesRegex(ValueError,'正在进行'):bridge.action('cleanup_scan')
             release.set();end=time.monotonic()+5
             while bridge.action('cleanup_status')['state']=='running' and time.monotonic()<end:time.sleep(.01)
             result=bridge.action('cleanup_status')
             self.assertEqual((result['state'],result['count']),('done',2));self.assertEqual(len(calls),1)
+            with self.assertRaisesRegex(ValueError,'失效'):bridge.action('cleanup_execute_start',args)
 
-    def test_direct_bridge_reports_worker_failure(self):
+    def test_confirmed_bridge_reports_worker_failure(self):
         bridge=Bridge(MagicMock())
-        with patch('script_cleanup.clean_script_now',side_effect=RuntimeError('模拟失败')):
-            bridge.action('cleanup_start');end=time.monotonic()+5
+        with patch('script_cleanup.script_roots',return_value=[]), patch('script_cleanup.execute_script',side_effect=RuntimeError('模拟失败')):
+            scan=bridge.action('cleanup_scan',{'mode':'script'})
+            bridge.action('cleanup_execute_start',{'token':scan['token']});end=time.monotonic()+5
             while bridge.action('cleanup_status')['state']=='running' and time.monotonic()<end:time.sleep(.01)
             self.assertEqual(bridge.action('cleanup_status')['state'],'error')
 

@@ -1,5 +1,6 @@
 """Script-equivalent Temp and browser-cache cleanup."""
 import os
+from functools import lru_cache
 from pathlib import Path
 import stat
 import sys
@@ -35,6 +36,13 @@ def _is_protected_temp_entry(category, entry_path, entry_name, is_dir, protected
     return low.startswith('agentglass-') and low.endswith('.lock')
 
 def running_browsers():
+    # A process launch changes the PID list. Avoid fetching every process name
+    # for every cache entry, and bound the cache lifetime in case of PID reuse.
+    return set(_browser_names(tuple(psutil.pids()), int(time.monotonic())))
+
+
+@lru_cache(maxsize=1)
+def _browser_names(pids, tick):
     names = set()
     for proc in psutil.process_iter(['name']):
         try:
@@ -43,7 +51,7 @@ def running_browsers():
                 names.add('chrome' if name == 'chrome.exe' else 'edge')
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
-    return names
+    return frozenset(names)
 
 def _norm_resolved(path: Path) -> str | None:
     try:
@@ -147,7 +155,18 @@ def scan_script(*, _roots=None, _running=None):
 
 def execute_script(plan, progress=None, *, _running=None, _delete=None):
     # Check again after the user confirms: never clean a browser that was started meanwhile.
-    running=running_browsers() if _running is None else set(_running)
+    def browsers():
+        return running_browsers() if _running is None else set(_running() if callable(_running) else _running)
+
+    running = set(browsers()) | set(plan['browser_skipped'])
+
+    def browser_blocked(category):
+        if category not in ('chrome', 'edge'):
+            return False
+        if category not in running:
+            running.update(browsers())
+        return category in running
+
     protected_meipass=_protected_runtime_dir()
     delete=_delete or delete_unlocked
     valid={}; groups={k:{'count':0,'bytes':0,'skipped':0} for k in LABELS}
@@ -165,7 +184,7 @@ def execute_script(plan, progress=None, *, _running=None, _delete=None):
         now=time.monotonic()
         if force or now-last_progress>=0.25:
             progress({'count':count,'bytes':size,'skipped':skipped,'categories':groups,
-                      'browser_skipped':sorted((running | set(plan['browser_skipped'])) & {'chrome','edge'}),
+                      'browser_skipped':sorted(running & {'chrome','edge'}),
                       'current':current})
             last_progress=now
     emit('准备清理', True)
@@ -179,7 +198,7 @@ def execute_script(plan, progress=None, *, _running=None, _delete=None):
             or (protected_meipass and os.path.normcase(os.path.abspath(target)).startswith(protected_meipass + os.sep))
         ))
         result=None
-        if valid[item['root_index']] and not is_protected:
+        if valid[item['root_index']] and not is_protected and not browser_blocked(item['category']):
             try: result=delete(target,time.time(),expected=item['identity'],min_age=None,script_mode=True)
             except OSError: pass
         if result is None: skipped+=1; group['skipped']+=1
@@ -189,6 +208,7 @@ def execute_script(plan, progress=None, *, _running=None, _delete=None):
     for directory in sorted(plan['directories'],key=lambda d:len(Path(d['name']).parts),reverse=True):
         if not valid[directory['root_index']]: continue
         entry=plan['roots'][directory['root_index']]
+        if browser_blocked(entry['category']): continue
         root=entry['root']; path=root/directory['name']
         parts=Path(directory['name']).parts
         if entry['category'] in ('user','system') and any(p.lower().startswith('_mei') for p in parts):
@@ -202,7 +222,7 @@ def execute_script(plan, progress=None, *, _running=None, _delete=None):
         except OSError: pass
     emit('完成', True)
     return {'count':count,'bytes':size,'skipped':skipped,'categories':groups,
-            'browser_skipped':sorted((running | set(plan['browser_skipped'])) & {'chrome','edge'}),
+            'browser_skipped':sorted(running & {'chrome','edge'}),
             'limited':bool(plan.get('incomplete', False))}
 
 def clean_script_now(progress=None, *, _roots=None, _running=None, _delete=None):

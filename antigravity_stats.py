@@ -9,11 +9,15 @@ from collections import Counter
 from datetime import datetime, time as dt_time
 from pathlib import Path
 
-MAX_BLOB = 16 * 1024 * 1024
+# Conversations may include large attachments. Keep a hard row limit and
+# only retain views into the fields required for usage attribution.
+MAX_BLOB = 64 * 1024 * 1024
+MAX_FIELDS = 100_000
 
-def fields(data):
-    if not isinstance(data, bytes) or len(data)>MAX_BLOB:
+def fields(data, wanted=None):
+    if not isinstance(data, (bytes, memoryview)) or len(data)>MAX_BLOB:
         raise ValueError('invalid protobuf size')
+    data = memoryview(data)
     pos=0
     def varint(pos):
         value=0
@@ -23,7 +27,10 @@ def fields(data):
             if byte<128:return value,pos
         raise ValueError('oversized varint')
     out=[]
+    count=0
     while pos<len(data):
+        count+=1
+        if count>MAX_FIELDS:raise ValueError('too many protobuf fields')
         key,pos=varint(pos);number,wire=key>>3,key&7
         if not number:raise ValueError('invalid field')
         if wire==0:value,pos=varint(pos)
@@ -36,7 +43,8 @@ def fields(data):
             if pos+length>len(data):raise ValueError('truncated field')
             value=data[pos:pos+length];pos+=length
         else:raise ValueError('unsupported wire')
-        out.append((number,wire,value))
+        if wanted is None or number in wanted:
+            out.append((number,wire,value))
     return out
 
 def get(items,number,wire):
@@ -57,36 +65,40 @@ def packed_varints(raw):
 def step_time(connection,envelope):
     raw=get(envelope,2,2);uid=get(envelope,4,2)
     if not raw or not uid:return None
+    if len(raw)>1024*1024:raise ValueError('too many step indices')
     indices=packed_varints(raw)
     if not indices:return None
-    row=connection.execute('SELECT metadata FROM steps WHERE idx=?',(indices[0],)).fetchone()
+    row=connection.execute('SELECT CASE WHEN length(metadata)<=? THEN metadata END FROM steps WHERE idx=?',(MAX_BLOB,indices[0])).fetchone()
     if not row or not row[0]:return None
-    metadata=fields(row[0])
+    metadata=fields(row[0], {1,12})
     if get(metadata,12,2)!=uid:return None
     stamp=get(metadata,1,2)
     return get(fields(stamp),1,0) if stamp else None
 
 def generation(blob,connection=None):
-    envelope=fields(blob);raw=get(envelope,1,2)
+    envelope=fields(blob, {1,2,4});raw=get(envelope,1,2)
     if raw is None:return None
-    chat=fields(raw);raw=get(chat,4,2)
+    chat=fields(raw, {4,9,19,21});raw=get(chat,4,2)
     if raw is None:return None
-    usage=fields(raw)
+    usage=fields(raw, {1,2,3,4,5,11})
     # Field 3 already includes reasoning (9) and visible output (10).
     amount=sum(get(usage,n,0) or 0 for n in (2,3,4,5))
     if not amount:return None
-    start=get(chat,9,2);stamp=get(fields(start),4,2) if start else None
+    start=get(chat,9,2);stamp=get(fields(start,{4}),4,2) if start else None
     seconds=get(fields(stamp),1,0) if stamp else None
     if not seconds and connection is not None:seconds=step_time(connection,envelope)
     if not seconds or not 946684800 <= seconds <= 253402300799:
         raise ValueError('usage timestamp unavailable')
     label=get(chat,21,2) or get(chat,19,2)
-    try:model=label.decode('utf-8').strip() if label else ''
+    try:model=bytes(label[:1024]).decode('utf-8').strip() if label else ''
     except UnicodeError:model=''
     if not model:
         enum=get(usage,1,0);model=f'反重力模型 #{enum}' if enum is not None else '反重力未标明模型'
     model=model[:120]
     response=get(usage,11,2)
+    if response:
+        if len(response)>4096:raise ValueError('oversized response id')
+        response=bytes(response)
     # Response IDs are scoped to a conversation and never exposed to the UI.
     return datetime.fromtimestamp(seconds).astimezone().date(),model,amount,response
 
@@ -100,7 +112,7 @@ class AntigravityReader:
         self.last_active_ts=None
         root=self.home/'conversations';daily=Counter();models=Counter()
         if not root.is_dir():return daily,models,False,'未找到反重力记录'
-        errors=0
+        errors=0;oversized=0
         try:paths=list(root.glob('*.db'))
         except OSError:return daily,models,False,'反重力记录目录无法读取'
         cutoff=datetime.combine(first_day,dt_time.min).astimezone().timestamp()
@@ -120,9 +132,14 @@ class AntigravityReader:
                 cached=self.cache.get(path)
                 if cached is None or cached[0]!=signature:
                     connection=sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=1)
-                    records={};missing=0
+                    records={};missing=0;too_large=0
                     try:
-                        for index,blob in connection.execute('SELECT idx,data FROM gen_metadata'):
+                        sql = ("SELECT idx, length(data), CASE WHEN length(data)<=? THEN data END "
+                               "FROM gen_metadata")
+                        for index,length,blob in connection.execute(sql,(MAX_BLOB,)):
+                            if length and length > MAX_BLOB:
+                                too_large+=1
+                                continue
                             try:
                                 record=generation(blob,connection)
                                 if record:
@@ -131,10 +148,13 @@ class AntigravityReader:
                                     if key not in records or amount>records[key][2]:records[key]=(day,model,amount)
                             except (ValueError,OverflowError,OSError,sqlite3.Error):missing+=1
                     finally:connection.close()
-                    cached=(signature,list(records.values()),missing);self.cache[path]=cached
-                errors+=cached[2]
+                    cached=(signature,list(records.values()),missing,too_large);self.cache[path]=cached
+                errors+=cached[2];oversized+=cached[3]
                 for day,model,amount in cached[1]:
                     if day>=first_day:daily[day]+=amount;models[(day,model)]+=amount
             except (OSError,sqlite3.Error,ValueError):errors+=1
         self.cache={path:entry for path,entry in self.cache.items() if path in active}
-        return daily,models,True,(f'反重力有 {errors} 条记录或数据库未能归入统计' if errors else '')
+        issues=[]
+        if errors:issues.append(f'反重力有 {errors} 条记录或数据库未能归入统计')
+        if oversized:issues.append(f'反重力有 {oversized} 条记录超过 {MAX_BLOB//(1024*1024)} MiB，已跳过')
+        return daily,models,True,'；'.join(issues)

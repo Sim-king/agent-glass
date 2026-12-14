@@ -4,6 +4,8 @@ from collections import Counter
 from datetime import datetime, time as dt_time
 from pathlib import Path
 
+from log_tail import can_resume, tail_signature
+
 
 def positive(value):
     if isinstance(value, bool):
@@ -93,20 +95,12 @@ class WorkBuddyReader:
 
                     with path.open('rb') as stream:
                         head = stream.read(64)
-                        if (
-                            cached is not None
-                            and len(cached) == 6
-                            and cached[3]
-                            and stat.st_size >= cached[2]
-                            and head.startswith(cached[3])
-                        ):
+                        if can_resume(stream, cached, stat.st_size, head):
                             offset = cached[2]
-                            header_sig = cached[3]
                             base_rows = list(cached[4])
                             stream.seek(offset)
                         else:
                             offset = 0
-                            header_sig = head
                             base_rows = []
                             stream.seek(0)
 
@@ -123,6 +117,7 @@ class WorkBuddyReader:
                             if parsed is not None:
                                 base_rows.append(parsed)
 
+                        header_sig = (head, tail_signature(stream, offset))
                     ret_rows = list(base_rows)
                     if trailing_line:
                         parsed_tail = parse_wb_line(trailing_line)

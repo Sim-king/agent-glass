@@ -38,7 +38,7 @@ py -3.12 -m venv .venv
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -p "test_*.py"
 ```
-- 正常应在 ~1–2 秒内全量通过（122 项），且零 PySide6 依赖。
+- 正常应在 ~1–2 秒内全量通过，且零 PySide6 依赖。
 - 测试启用了 `tests/proxy_test_guard.py` 全局保护，禁止测试中触发真实注册表写入、进程终止或 `subprocess.Popen`。
 
 ### 步骤 3：按新用户情况做个性化配置（动手前先询问用户）

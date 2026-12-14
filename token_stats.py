@@ -14,6 +14,7 @@ from pathlib import Path
 
 import zstandard
 
+from log_tail import can_resume, tail_signature
 from harness_stats import HarnessTokenReader
 from workbuddy_stats import WorkBuddyReader
 from antigravity_stats import AntigravityReader
@@ -184,19 +185,12 @@ def _codex_detail_incremental(path: Path, cached: tuple | None, mtime_ns: int, s
 
     with path.open("rb") as stream:
         head = stream.read(64)
-        if (
-            cached is not None
-            and len(cached) == 10
-            and cached[3]
-            and size >= cached[2]
-            and head.startswith(cached[3])
-        ):
+        if can_resume(stream, cached, size, head):
             offset = cached[2]
             previous = cached[4]
             model = cached[5]
             base_counts = Counter(cached[6])
             base_detail = Counter(cached[7])
-            header_sig = cached[3]
             stream.seek(offset)
         else:
             offset = 0
@@ -204,7 +198,6 @@ def _codex_detail_incremental(path: Path, cached: tuple | None, mtime_ns: int, s
             model = 'Codex 未标明模型'
             base_counts = Counter()
             base_detail = Counter()
-            header_sig = head
             stream.seek(0)
 
         complete_lines = []
@@ -217,7 +210,9 @@ def _codex_detail_incremental(path: Path, cached: tuple | None, mtime_ns: int, s
                 trailing_line = line
                 break
             offset += len(line)
-            complete_lines.append(line)
+            if b'"token_count"' in line or b'"turn_context"' in line:
+                complete_lines.append(line)
+        header_sig = (head, tail_signature(stream, offset))
         if complete_lines:
             previous, model = _parse_codex_lines(complete_lines, base_counts, base_detail, previous, model)
         if trailing_line:
@@ -356,7 +351,7 @@ class TokenStatsReader:
         self.harness_reader = HarnessTokenReader(harness_home)
         self.workbuddy_reader = WorkBuddyReader(workbuddy_home)
         self.antigravity_reader = AntigravityReader(antigravity_home)
-        self._cache: dict[Path, tuple[int, int, Counter[date], Counter]] = {}
+        self._cache: dict[Path, tuple] = {}
         self._db_cache: dict[str, tuple[tuple[int, int, int, int], date, object]] = {}
         self._cache_day: date | None = None
         self._lock = threading.Lock()

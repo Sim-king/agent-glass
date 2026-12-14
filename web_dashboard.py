@@ -193,27 +193,10 @@ class Bridge:
     def action(self,command,args=None):
         args=args or {}
         if not isinstance(args,dict):raise ValueError('无效参数')
-        if command in ('cleanup_start','cleanup_status'):
+        if command=='cleanup_status':
             if args:raise ValueError('清理不接受路径或其他参数')
             if self._preview:raise ValueError('预览模式不会清理文件')
             with self._cleanup_lock:
-                if command=='cleanup_status':return deepcopy(self._cleanup_status)
-                if self._cleanup_status['state']=='running':return deepcopy(self._cleanup_status)
-                self._cleanup_plan=None
-                self._cleanup_status={'state':'running','count':0,'bytes':0,'skipped':0,'current':'准备中'}
-                def worker():
-                    def update(value):
-                        with self._cleanup_lock:self._cleanup_status={'state':'running',**deepcopy(value)}
-                    try:
-                        from script_cleanup import clean_script_now
-                        from cache_cleanup import system_disk_free
-                        result=clean_script_now(update)
-                        result['system_free_bytes']=system_disk_free()
-                        with self._cleanup_lock:self._cleanup_status={'state':'done',**deepcopy(result)}
-                    except Exception as exc:
-                        with self._cleanup_lock:
-                            self._cleanup_status['state']='error';self._cleanup_status['error']=str(exc)
-                threading.Thread(target=worker,name='temp-cleanup',daemon=True).start()
                 return deepcopy(self._cleanup_status)
         if command in ('cleanup_scan','cleanup_page','cleanup','cleanup_execute_start'):
             allowed=({'age','categories','include_other','mode'} if command=='cleanup_scan' else
@@ -436,7 +419,7 @@ def main():
     window=webview.create_window(title,str(ROOT/'web_assets/index.html'),js_api=bridge,
         width=width,height=height,min_size=(350,260),frameless=True,easy_drag=False,
         resizable=True,shadow=True,on_top=(bridge._mode!='main'),background_color=bg_color,
-        text_select=True)
+        text_select=True,focus=not (preview and '--web-health' in sys.argv and '--keep-open' not in sys.argv))
     bridge._window=window
     webview.settings['DRAG_REGION_SELECTOR']='.native-drag-disabled'
     webview.settings['ALLOW_DOWNLOADS']=False
@@ -459,7 +442,10 @@ def main():
                 time.sleep(.3)
             if preview and '--move-preview' in sys.argv:
                 window.evaluate_js("document.querySelector('.brand h1').textContent='拖动测试';document.querySelector('.brand p').textContent='隔离预览 · 不影响正式版'")
-            time.sleep(3)
+            # Cold log parsing can take longer than a fixed sleep.
+            while time.monotonic()<deadline:
+                if window.evaluate_js('Boolean(window.workbench && window.workbench.tokensReady)'):break
+                time.sleep(.25)
             result=window.evaluate_js('window.workbench.verify()')
             if preview and '--gesture-bridge-test' in sys.argv:
                 # Test-only: prove native mouse gestures do not rely on the

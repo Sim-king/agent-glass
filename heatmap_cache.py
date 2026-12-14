@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import time
 from typing import Any, Callable
 
 from token_stats import TokenStatsReader
@@ -15,7 +16,9 @@ from user_data import data_root
 
 HEATMAP_WEEKS = 26
 HEATMAP_DAYS = HEATMAP_WEEKS * 7
-CACHE_VERSION = 2
+CACHE_VERSION = 3
+RETRY_MIN_SECONDS = 300
+RETRY_MAX_SECONDS = 3600
 
 _AGENT_KEYS = ('codex', 'workbuddy', 'zcode', 'opencode', 'harness', 'antigravity')
 
@@ -58,42 +61,45 @@ def _normalize_day_entry(raw: dict[str, Any], day_str: str) -> dict[str, Any]:
     return entry
 
 
-def _is_missing_only_notice(err: str) -> bool:
-    parts = [p.strip() for p in str(err or '').split('；') if p.strip()]
-    return bool(parts) and all(p.startswith('未找到') for p in parts)
+def source_failures(stats: Any) -> tuple[set[str], set[str]]:
+    """Return unavailable sources (including absent apps) and actual read errors."""
+    failed, errors = set(), set()
+    for key in _AGENT_KEYS:
+        attr = 'opencode' if key == 'zcode' else key
+        if not getattr(stats, attr + '_available', True):
+            failed.add(key)
+        message = str(getattr(stats, attr + '_error', '') or '')
+        for part in message.split('；'):
+            part = part.strip()
+            if not part:
+                continue
+            if attr == 'opencode':
+                # These readers share one error string, but not their totals.
+                owner = part.removeprefix('未找到 ').split('：', 1)[0].lower()
+                if owner.startswith(('zcode', 'opencode')) and not owner.startswith(key):
+                    continue
+            failed.add(key)
+            if not part.startswith('未找到'):
+                errors.add(key)
+    return failed, errors
 
 
-def _source_failure_map(stats: Any) -> tuple[dict[str, bool], bool]:
-    """Return (per_agent_failed_or_unavailable, has_explicit_read_error)."""
-    codex_err = str(getattr(stats, 'codex_error', '') or '').strip()
-    opencode_err = str(getattr(stats, 'opencode_error', '') or '').strip()
-    harness_err = str(getattr(stats, 'harness_error', '') or '').strip()
-    wb_err = str(getattr(stats, 'workbuddy_error', '') or '').strip()
-    anti_err = str(getattr(stats, 'antigravity_error', '') or '').strip()
+def _merge_day(previous, fresh, failed):
+    """Only successful reads may revise an existing source's value downwards."""
+    if not previous or not failed:
+        return fresh
+    merged = dict(fresh)
+    for key in failed:
+        merged[key] = max(fresh[key], previous.get(key, 0))
+    merged['total'] = fresh['total'] + sum(merged[key] - fresh[key] for key in failed)
+    return merged
 
-    codex_avail = getattr(stats, 'codex_available', True)
-    opencode_avail = getattr(stats, 'opencode_available', True)
-    harness_avail = getattr(stats, 'harness_available', True)
-    wb_avail = getattr(stats, 'workbuddy_available', True)
-    anti_avail = getattr(stats, 'antigravity_available', True)
 
-    op_parts = [p.strip() for p in opencode_err.split('；') if p.strip()]
-    zcode_bad = any('ZCode' in p for p in op_parts) or not opencode_avail
-    opencode_bad = any('OpenCode' in p for p in op_parts) or not opencode_avail
-
-    failed = {
-        'codex': bool(codex_err) or not codex_avail,
-        'workbuddy': bool(wb_err) or not wb_avail,
-        'zcode': zcode_bad,
-        'opencode': opencode_bad,
-        'harness': bool(harness_err) or not harness_avail,
-        'antigravity': bool(anti_err) or not anti_avail,
-    }
-    explicit_error = any(
-        bool(err) and not _is_missing_only_notice(err)
-        for err in (codex_err, opencode_err, harness_err, wb_err, anti_err)
-    )
-    return failed, explicit_error
+def _iso_day(value):
+    try:
+        return date.fromisoformat(value).isoformat()
+    except (ValueError, TypeError):
+        return ''
 
 
 def compute_streak(days_map: dict[date, int], today: date) -> int:
@@ -123,7 +129,12 @@ class HeatmapStore:
         self._days: dict[str, dict[str, Any]] = {}
         self._built_until = ''
         self._loaded_from_disk = False
-        self._incomplete = False
+        self._pending: dict[str, str] = {}
+        self._scanned_until = ''
+        self._retry_at = 0.0
+        self._failures = 0
+        self._retry_reader = None
+        self._write_pending = False
         self._load()
 
     def _backup_corrupt_cache(self) -> None:
@@ -146,7 +157,7 @@ class HeatmapStore:
         if not isinstance(raw, dict):
             self._backup_corrupt_cache()
             return
-        if raw.get('version') != CACHE_VERSION:
+        if raw.get('version') not in (2, CACHE_VERSION):
             return
         days = raw.get('days')
         if isinstance(days, dict):
@@ -160,20 +171,27 @@ class HeatmapStore:
                     continue
                 loaded[day_str] = _normalize_day_entry(item, day_str)
             self._days = loaded
-        built_until = raw.get('built_until')
-        if isinstance(built_until, str):
-            self._built_until = built_until
+        # Use v2 counts as fallback only. Re-read all 26 weeks once for v3.
+        if raw.get('version') == CACHE_VERSION:
+            self._built_until = _iso_day(raw.get('built_until'))
+            self._scanned_until = _iso_day(raw.get('scanned_until')) or self._built_until
+            pending = raw.get('pending')
+            if isinstance(pending, dict):
+                self._pending = {k: _iso_day(v) for k, v in pending.items()
+                                 if k in _AGENT_KEYS and _iso_day(v)}
         self._loaded_from_disk = True
 
-    def _persist(self, cutoff_day: date, built_until: str) -> None:
+    def _persist(self, cutoff_day: date) -> None:
         finalized = {
             day_str: dict(entry)
             for day_str, entry in sorted(self._days.items())
-            if day_str <= built_until and day_str >= cutoff_day.isoformat()
+            if day_str <= self._scanned_until and day_str >= cutoff_day.isoformat()
         }
         payload = {
             'version': CACHE_VERSION,
-            'built_until': built_until,
+            'built_until': self._built_until,
+            'scanned_until': self._scanned_until,
+            'pending': self._pending,
             'days': finalized,
         }
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -207,71 +225,90 @@ class HeatmapStore:
         cur = today or datetime.now().astimezone().date()
         yesterday = (cur - timedelta(days=1)).isoformat()
         with self._lock:
-            return self._incomplete or not self._built_until or self._built_until < yesterday
+            return self._write_pending or bool(self._pending) or self._built_until != yesterday
+
+    def due(self, *, force=False, today=None):
+        if not self.needs_backfill(today):
+            return False
+        with self._lock:
+            return force or time.monotonic() >= self._retry_at
+
+    def _delay_retry(self):
+        self._failures = min(self._failures + 1, 5)
+        delay = min(RETRY_MIN_SECONDS * (2 ** (self._failures - 1)), RETRY_MAX_SECONDS)
+        self._retry_at = time.monotonic() + delay
 
     def read(self, today: date | None = None) -> dict[str, Any]:
         cur = today or datetime.now().astimezone().date()
-        scan_days = HEATMAP_DAYS
+        yesterday = (cur - timedelta(days=1)).isoformat()
+        start = cur - timedelta(days=HEATMAP_DAYS - 1)
         with self._lock:
-            if self._built_until and self._days and not self._incomplete:
-                try:
-                    last_built = date.fromisoformat(self._built_until)
-                    gap = (cur - last_built).days
-                    if 0 <= gap < HEATMAP_DAYS:
-                        scan_days = min(HEATMAP_DAYS, max(2, gap + 2))
-                except ValueError:
-                    pass
-        stats = self._reader_factory().read(days=scan_days)
-        failed_sources, explicit_error = _source_failure_map(stats)
+            if self._scanned_until and self._scanned_until < cur.isoformat():
+                delta_start = max(start, date.fromisoformat(self._scanned_until)) - timedelta(days=1)
+                earliest = min([delta_start] + [date.fromisoformat(v) for v in self._pending.values()])
+                start = max(start, earliest)
+            reader = self._retry_reader or self._reader_factory()
+        try:
+            stats = reader.read(days=(cur - start).days + 1)
+        except Exception:
+            with self._lock:
+                self._delay_retry()
+            raise
+        failed, errors = source_failures(stats)
         cutoff = cur - timedelta(days=HEATMAP_DAYS + 14)
-        yesterday_str = (cur - timedelta(days=1)).isoformat()
         with self._lock:
-            had_regression = False
+            # Missing optional apps on a new install should not schedule retries.
+            # A lost source with prior history, however, must be retried.
+            affected = errors.copy()
             for d in stats.days:
-                if d.day < cutoff:
+                if d.day < cutoff or d.day > cur:
                     continue
-                day_str = str(d.day)
+                key = d.day.isoformat()
+                prev = self._days.get(key)
                 fresh = _day_to_dict(d)
-                prev = self._days.get(day_str)
-                if prev is not None and any(failed_sources.values()):
-                    merged = {'day': day_str}
-                    agent_sum = 0
-                    for key in _AGENT_KEYS:
-                        new_val = fresh.get(key, 0)
-                        old_val = prev.get(key, 0)
-                        if failed_sources.get(key) and new_val == 0 and old_val > 0:
-                            merged[key] = old_val
-                            had_regression = True
-                        else:
-                            merged[key] = new_val
-                        agent_sum += merged[key]
-                    merged['total'] = max(agent_sum, fresh['total'] if not had_regression else agent_sum)
-                    self._days[day_str] = merged
-                else:
-                    self._days[day_str] = fresh
+                if prev:
+                    affected.update(k for k in failed if prev.get(k, 0) > fresh[k])
+                self._days[key] = _merge_day(prev, fresh, failed)
+            affected.update(k for k in self._pending if k in failed)
+            self._pending = {
+                k: min(self._pending.get(k, start.isoformat()), start.isoformat())
+                for k in sorted(affected)
+            }
+            self._scanned_until = yesterday
+            if self._pending:
+                self._delay_retry()
+                self._retry_reader = reader
+            else:
+                self._built_until = yesterday
+                self._failures = 0
+                self._retry_at = 0.0
+                self._retry_reader = None
             for old_key in [k for k in self._days if k < cutoff.isoformat()]:
                 del self._days[old_key]
-            incomplete_read = explicit_error or had_regression
-            self._incomplete = incomplete_read
-            if not incomplete_read:
-                self._built_until = yesterday_str
-            if not self._read_only and self._built_until:
+            if not self._read_only:
                 try:
-                    self._persist(cutoff, self._built_until)
+                    self._persist(cutoff)
+                    self._write_pending = False
                 except OSError:
-                    pass
+                    self._write_pending = True
+                    self._delay_retry()
+                    raise
         return self.snapshot(today=cur)
 
     def snapshot(
         self,
         recent_days: list[dict[str, Any]] | None = None,
         today: date | None = None,
+        failed_sources: set[str] | None = None,
     ) -> dict[str, Any]:
         cur = today or datetime.now().astimezone().date()
         cur_monday = cur - timedelta(days=cur.weekday())
         start_day = cur_monday - timedelta(weeks=HEATMAP_WEEKS - 1)
         with self._lock:
             merged = dict(self._days)
+            pending = sorted(self._pending)
+            completed = self._built_until
+            failed = set(pending) if failed_sources is None else failed_sources
             ready = bool(self._built_until or self._days or self._loaded_from_disk)
 
         if isinstance(recent_days, list):
@@ -281,7 +318,7 @@ class HeatmapStore:
                 day_str = str(item.get('day') or '')
                 if not day_str:
                     continue
-                merged[day_str] = _normalize_day_entry(item, day_str)
+                merged[day_str] = _merge_day(merged.get(day_str), _normalize_day_entry(item, day_str), failed)
 
         days_out: list[dict[str, Any]] = []
         totals_map: dict[date, int] = {}
@@ -303,6 +340,8 @@ class HeatmapStore:
 
         return {
             'ready': ready,
+            'pending': pending,
+            'built_until': completed,
             'start': start_day.isoformat(),
             'end': cur.isoformat(),
             'weeks': HEATMAP_WEEKS,
