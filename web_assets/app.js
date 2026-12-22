@@ -17,7 +17,7 @@ const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className
 const set=(node,text)=>{const value=String(text??'');if(node.textContent!==value)node.textContent=value;};
 const definitions=[['tokens','Tokens 用量','T'],['quotas','额度与余额','◈'],['ssh','SSH 服务器','↗']];
 const sections={};
-let state=null,prefs={theme:'dark',glass:'acrylic',style:'default',shadePins:['lowest','ssh'],expanded:{tokens:true,quotas:true,ssh:true}},ready=false,polling=false,toastTimer;
+let state=null,prefs={theme:'dark',glass:'acrylic',style:'default',shadePins:['lowest','ssh'],ackOfflineSsh:[],expanded:{tokens:true,quotas:true,ssh:true}},ready=false,polling=false,toastTimer;
 let windowMode='main',popoverTab='agent',popShowAll={agent:false,quotas:false,usage:false,ssh:false},popOpenRows={};
 let popFilter={usage:'',ssh:''},lockedTrendDay=null,selectedHmDay=null,floatShaded=false,lowestQuotaProvider=null;
 let last={},disconnected=false,miniFitTimer=null,pollTimer=null,hostVisible=true;
@@ -327,7 +327,7 @@ function computeWangMood(data){
  const liveAgents=getLiveAgents(data.tokens);
  const servers=data.ssh||[];
  const checkOnline=s=>typeof isServerOnline==='function'?isServerOnline(s):isServerOk(s);
- const offlineSsh=servers.filter(s=>!checkOnline(s)&&!isServerWarn(s)&&s.health!=='unknown');
+ const offlineSsh=servers.filter(isServerOfflineUnacked);
  const warnSsh=servers.filter(s=>isServerWarn(s)||Boolean(s.login_warning));
  const mineSsh=servers.filter(s=>checkOnline(s)&&(s.occupancy?.status==='mine'||s.occupancy?.status==='mixed'));
  const otherSsh=servers.filter(s=>checkOnline(s)&&(s.occupancy?.status==='other'||s.occupancy?.status==='busy'));
@@ -347,17 +347,25 @@ function computeWangMood(data){
  const balUnavailable=data.balance?.available===false;
  const tokText=data.tokens?.total!=null?`今日已用 ${formatCnTokens(data.tokens.total)} tokens`:'今日用量读取中';
 
- // Priority 1: Alert (quota <20% / limited, offline SSH, or DeepSeek unavailable)
+ // Priority 1: Alert (quota <20% / limited, unacknowledged offline SSH, or DeepSeek unavailable)
  if((worst&&(worst.m.limited||worst.m.remaining<20))||offlineSsh.length||balUnavailable){
   const reasons=[];
-  let action=null;
+  let action=null,secondaryAction=null;
   if(worst&&(worst.m.limited||worst.m.remaining<20)){
    reasons.push(`${worst.label} ${shortQuotaLabel(worst.m.label)} ${worst.m.limited?'已受限':`仅剩 ${Math.round(worst.m.remaining)}%`}`);
    action={label:'定位低额度窗口',run:()=>jumpToKpi('quotas')};
   }
   if(offlineSsh.length){
-   reasons.push(`${offlineSsh[0].name} 连接中断`);
-   if(!action)action={label:'定位离线服务器',run:()=>jumpToKpi('ssh')};
+   const offNames=offlineSsh.slice(0,2).map(s=>s.name).join('、')+(offlineSsh.length>2?` 等 ${offlineSsh.length} 台`:'');
+   reasons.push(`${offNames} 连接中断`);
+   const offIds=offlineSsh.map(s=>s.id);
+   const ackAct={label:offlineSsh.length>1?'已知晓 · 全部省略':'已知晓 · 省略',run:()=>ackOfflineServers(offIds)};
+   if(!action){
+    action=ackAct;
+    secondaryAction={label:'查看服务器',run:()=>jumpToKpi('ssh')};
+   }else{
+    secondaryAction=ackAct;
+   }
   }
   if(balUnavailable){
    reasons.push('DeepSeek 余额不可调用');
@@ -368,7 +376,8 @@ function computeWangMood(data){
    tag:'警觉',
    quips:['汪！有情况要处理','汪汪！竖起耳朵提醒你','警报汪！快瞄一眼这里'],
    detail:`${reasons.join(' · ')}。${tokText}。`,
-   action
+   action,
+   secondaryAction
   };
  }
 
@@ -445,8 +454,7 @@ function computeBallPill(data,info){
    return {text:ov.worst.meter.limited?'受限':Math.round(ov.worst.meter.remaining)+'%',tone:'danger'};
   }
   const servers=data.ssh||[];
-  const checkOnline=s=>typeof isServerOnline==='function'?isServerOnline(s):isServerOk(s);
-  if(servers.some(s=>!checkOnline(s)&&!isServerWarn(s)&&s.health!=='unknown'))return {text:'断线',tone:'danger'};
+  if(servers.some(isServerOfflineUnacked))return {text:'断线',tone:'danger'};
   if(data.balance?.available===false)return {text:'余额!',tone:'danger'};
   return {text:'警报',tone:'danger'};
  }
@@ -464,10 +472,10 @@ function computeBallPill(data,info){
   return {text:'DS',tone:data.errors?.deepseek?'warn':''};
  }
  if(firstPin==='ssh'){
-  const list=data.ssh||[];
+  const list=(data.ssh||[]).filter(s=>!isServerAckedOffline(s));
   const checkOnline=s=>typeof isServerOnline==='function'?isServerOnline(s):isServerOk(s);
   const up=list.filter(checkOnline).length;
-  return {text:list.length?`${up}/${list.length}`:'SSH',tone:up<list.length?'warn':'ok'};
+  return {text:list.length?`${up}/${list.length}`:((data.ssh||[]).length?'已省略':'SSH'),tone:list.length&&up<list.length?'warn':'ok'};
  }
  const ov=quotaOverview(data);
  if(ov.worst){
@@ -540,11 +548,18 @@ function petWangMascot(){
  head.append(pill,el('strong','wang-bub-title',headline),closeX);
  const bodyP=el('p','wang-bub-text',info.detail);
  bub.replaceChildren(head,bodyP);
- if(info.action){
+ if(info.action||info.secondaryAction){
   const actRow=el('div','wang-bub-actions');
-  const actBtn=el('button','mini-btn primary',info.action.label);actBtn.type='button';
-  actBtn.onclick=e=>{e.stopPropagation();closeWangBubble();info.action.run();};
-  actRow.append(actBtn);
+  if(info.secondaryAction){
+   const secBtn=el('button','mini-btn',info.secondaryAction.label);secBtn.type='button';
+   secBtn.onclick=e=>{e.stopPropagation();closeWangBubble();info.secondaryAction.run();};
+   actRow.append(secBtn);
+  }
+  if(info.action){
+   const actBtn=el('button','mini-btn primary',info.action.label);actBtn.type='button';
+   actBtn.onclick=e=>{e.stopPropagation();closeWangBubble();info.action.run();};
+   actRow.append(actBtn);
+  }
   bub.append(actRow);
  }
  const rect=btn.getBoundingClientRect();
@@ -816,7 +831,63 @@ const isServerOk=s=>s.health?s.health==='ok':(s.state.includes('正常')&&!s.sta
 const isServerWarn=s=>s.health?s.health==='warn':(s.state.includes('异常')||s.state.includes('过期'));
 
 const isServerOnline=s=>s.online??(isServerOk(s)||s.state?.startsWith('会话正常'));
-const sshFocus=servers=>servers.find(s=>!isServerOk(s))||servers.find(s=>s.occupancy?.status&&s.occupancy.status!=='idle')||servers[0];
+const isServerOffline=s=>Boolean(s&&!isServerOnline(s)&&!isServerWarn(s)&&s.health!=='unknown');
+function getAckOfflineSet(){
+ return new Set(Array.isArray(prefs.ackOfflineSsh)?prefs.ackOfflineSsh:[]);
+}
+const isServerAckedOffline=s=>isServerOffline(s)&&getAckOfflineSet().has(s.id);
+const isServerOfflineUnacked=s=>isServerOffline(s)&&!getAckOfflineSet().has(s.id);
+function pruneRecoveredAckOffline(servers){
+ const cur=Array.isArray(prefs.ackOfflineSsh)?prefs.ackOfflineSsh:[];
+ if(!cur.length||!Array.isArray(servers))return;
+ const byId=new Map(servers.map(s=>[s.id,s]));
+ const kept=cur.filter(id=>{
+  const srv=byId.get(id);
+  return srv&&!isServerOnline(srv);
+ });
+ if(kept.length!==cur.length){
+  prefs.ackOfflineSsh=kept;
+  savePrefs({ackOfflineSsh:kept});
+ }
+}
+async function ackOfflineServers(ids){
+ const list=(Array.isArray(ids)?ids:[ids]).filter(Boolean);
+ if(!list.length)return;
+ const prev=Array.isArray(prefs.ackOfflineSsh)?[...prefs.ackOfflineSsh]:[];
+ const prevExp={...(prefs.serverExpanded||{})};
+ const next=[...new Set([...prev,...list])];
+ prefs.ackOfflineSsh=next;
+ const nextExp={...(prefs.serverExpanded||{})};
+ for(const id of list)delete nextExp[id];
+ prefs.serverExpanded=nextExp;
+ const names=list.map(id=>state?.ssh?.find(s=>s.id===id)?.name||id);
+ if(state)render(state);
+ const saved=await savePrefs({ackOfflineSsh:next,serverExpanded:nextExp});
+ if(saved===null){
+  prefs.ackOfflineSsh=prev;
+  prefs.serverExpanded=prevExp;
+  if(state)render(state);
+  return;
+ }
+ toast(`已省略 ${names.join('、')} 的断线提醒（重新上线后自动恢复监控）`,'ok');
+}
+async function unackOfflineServer(id){
+ if(!id)return;
+ const prev=Array.isArray(prefs.ackOfflineSsh)?[...prefs.ackOfflineSsh]:[];
+ const next=prev.filter(x=>x!==id);
+ if(next.length===prev.length)return;
+ prefs.ackOfflineSsh=next;
+ const name=state?.ssh?.find(s=>s.id===id)?.name||id;
+ if(state)render(state);
+ const saved=await savePrefs({ackOfflineSsh:next});
+ if(saved===null){
+  prefs.ackOfflineSsh=prev;
+  if(state)render(state);
+  return;
+ }
+ toast(`已恢复 ${name} 的断线提醒`,'info');
+}
+const sshFocus=servers=>servers.find(s=>!isServerOk(s)&&!isServerAckedOffline(s))||servers.find(s=>isServerOnline(s)&&s.occupancy?.status&&s.occupancy.status!=='idle')||servers.find(isServerOnline)||servers[0];
 function sshShortState(server){
  if(server.login_warning||server.state?.includes('登录异常'))return '登录异常';
  if(server.state?.includes('过期'))return '已过期';
@@ -875,6 +946,9 @@ function render(data){
    set($('#opacity-value'),prefs.opacity+'%');
   }
  }
+ if(ready)pruneRecoveredAckOffline(data.ssh);
+ const ackedOff=(data.ssh||[]).filter(isServerAckedOffline);
+ const activeSsh=(data.ssh||[]).filter(s=>!isServerAckedOffline(s));
  const overview=quotaOverview(data);
  const qInfo=summarizeQuotas(data,overview);
  for(const [key,s]of Object.entries(sections)){
@@ -888,6 +962,23 @@ function render(data){
    if(modelLine)summaryText=modelLine;
   }else if(key==='quotas'){
    summaryText=qInfo.summary;badgeText=qInfo.badge;stale=qInfo.stale;health=qInfo.health;
+  }else if(key==='ssh'&&ackedOff.length){
+   const up=activeSsh.filter(isServerOnline).length;
+   const warnCnt=activeSsh.filter(sr=>isServerWarn(sr)||Boolean(sr.login_warning)).length;
+   const unackedOffCnt=activeSsh.filter(isServerOfflineUnacked).length;
+   if(activeSsh.length===0){
+    badgeText=`已省略 ${ackedOff.length} 台断线`;
+    health='unknown';
+   }else if(unackedOffCnt>0){
+    badgeText=`${up}/${activeSsh.length} 在线 · ${unackedOffCnt} 台断线`;
+    health=up>0?'warn':'danger';
+   }else if(warnCnt>0){
+    badgeText=`${up}/${activeSsh.length} 在线 · ${warnCnt} 台异常`;
+    health='warn';
+   }else{
+    badgeText=`${up}/${activeSsh.length} 在线（省略 ${ackedOff.length} 台）`;
+    health='ok';
+   }
   }
   set(s.summary,summaryText);
   set(s.badge,badgeText);
@@ -958,14 +1049,27 @@ function render(data){
   }
   dsNode.title=dsErr?('读取异常 · '+data.errors.deepseek):dsStale?'DeepSeek 余额数据已过期，建议刷新':'DeepSeek API 可用余额';
  }
- const online=data.ssh.filter(isServerOnline).length;
- const hasWarnSsh=data.ssh.some(s=>isServerWarn(s)||s.health==='unknown');
- setKpiValue($('#online'),data.ssh.length?online+'/'+data.ssh.length:'—');
- $('#online').style.color=!data.ssh.length?'var(--muted)':(online===data.ssh.length&&!hasWarnSsh)?'var(--green)':(online>0||hasWarnSsh)?'var(--amber)':'var(--red)';
- $('#online').title=data.sections.ssh?.badge||'';
+ const online=activeSsh.filter(isServerOnline).length;
+ const hasWarnSsh=activeSsh.some(s=>isServerWarn(s)||s.health==='unknown');
+ const activeTotal=activeSsh.length;
+ setKpiValue($('#online'),!data.ssh.length?'—':activeTotal?online+'/'+activeTotal:'已省略');
+ $('#online').style.color=!data.ssh.length||!activeTotal?'var(--muted)':(online===activeTotal&&!hasWarnSsh)?'var(--green)':(online>0||hasWarnSsh)?'var(--amber)':'var(--red)';
+ $('#online').title=ackedOff.length?`${sections.ssh?.badge?.textContent||''}（已省略：${ackedOff.map(s=>s.name).join('、')}）`:(data.sections.ssh?.badge||'');
  const sshNotice=$('#ssh-sub');
- const loginWarnings=data.ssh.filter(s=>s.login_warning).length;
- set(sshNotice,loginWarnings?`${loginWarnings} 台登录异常`:hasWarnSsh?sshShortState(sshFocus(data.ssh)):'');
+ const loginWarnings=activeSsh.filter(s=>s.login_warning).length;
+ if(loginWarnings){
+  set(sshNotice,`${loginWarnings} 台登录异常`);
+  sshNotice.dataset.warn='true';
+ }else if(hasWarnSsh){
+  set(sshNotice,sshShortState(sshFocus(activeSsh)));
+  sshNotice.dataset.warn='true';
+ }else if(ackedOff.length){
+  set(sshNotice,`已省略 ${ackedOff.length} 台断线`);
+  sshNotice.dataset.warn='false';
+ }else{
+  set(sshNotice,'');
+  sshNotice.dataset.warn='false';
+ }
  if(data.errors?.tokens)$('#total').style.color='var(--amber)';else $('#total').style.color='';
 
  // P1-1: Float shaded strip with 2 user-pinned high-contrast clickable chips
@@ -980,14 +1084,14 @@ function render(data){
  if(isChanged('quotas_bundle',{staleFlags,quotas:data.quotas,balance:data.balance,antigravity:data.antigravity,ag:data.tokens?.sources?.['反重力'],agNote:data.tokens?.model_note})){
   renderQuotasSection(data);
  }
- if(isChanged('ssh',{servers:data.ssh,server:prefs.server,exp:prefs.serverExpanded}))renderSSH(data.ssh);
+ if(isChanged('ssh',{servers:data.ssh,server:prefs.server,exp:prefs.serverExpanded,ack:prefs.ackOfflineSsh}))renderSSH(data.ssh);
  if($('#modal').open&&modalKind==='status'&&isChanged('modal_status',{h:data.sources_health,e:data.errors,r:data.refreshing})){
   renderStatusModalBody();
  }
  if(windowMode==='popover'){
   renderPopTabs(data);
   const typingFilter=document.activeElement?.classList?.contains('pop-filter-input');
-  if(!typingFilter&&isChanged('pop_view',{staleFlags,tab:popoverTab,tokens:data.tokens,quotas:data.quotas,balance:data.balance,ag:data.antigravity,ssh:data.ssh,errors:data.errors})){
+  if(!typingFilter&&isChanged('pop_view',{staleFlags,tab:popoverTab,tokens:data.tokens,quotas:data.quotas,balance:data.balance,ag:data.antigravity,ssh:data.ssh,errors:data.errors,ack:prefs.ackOfflineSsh})){
    renderPopView(data);
   }
  }
@@ -1088,12 +1192,12 @@ function renderPopTabs(data){
  const sources=Object.keys(data?.tokens?.sources||{});
  const agentCount=sources.length||6;
  const qInfo=summarizeQuotas(data||{quotas:{},balance:{},tokens:{},errors:{}});
- const servers=data?.ssh||[],online=servers.filter(isServerOnline).length;
+ const servers=data?.ssh||[],activeServers=servers.filter(s=>!isServerAckedOffline(s)),online=activeServers.filter(isServerOnline).length;
  const tabs=[
   {id:'agent',label:'Agent',count:String(agentCount)},
   {id:'quotas',label:'额度',dot:qInfo.health==='danger'?'danger':qInfo.health==='warn'?'warn':''},
   {id:'usage',label:'用量'},
-  {id:'ssh',label:'SSH',count:servers.length?`${online}/${servers.length}`:''}
+  {id:'ssh',label:'SSH',count:activeServers.length?`${online}/${activeServers.length}`:(servers.length?'省':'')}
  ];
  let glide=container.querySelector('.tab-glide');
  const firstBuild=!glide||container.querySelectorAll('.pop-tab').length!==tabs.length;
@@ -1392,14 +1496,15 @@ function renderSshTab(data,card){
   }else{
    for(const s of shown){
     const ok=isServerOk(s),warn=isServerWarn(s),occ=s.occupancy||{};
-    const tone=ok?(occ.status==='other'?'warn':'ok'):warn?'warn':'danger';
-    const brief=!ok?sshShortState(s):(ok&&occ.short?[occ.short,s.cpu,s.latency]:[s.latency,s.cpu]).filter(Boolean).join(' · ')||s.state;
+    const acked=isServerAckedOffline(s),unackedOff=isServerOfflineUnacked(s);
+    const tone=acked?'':ok?(occ.status==='other'?'warn':'ok'):warn?'warn':'danger';
+    const brief=acked?'离线 · 已省略':!ok?sshShortState(s):(ok&&occ.short?[occ.short,s.cpu,s.latency]:[s.latency,s.cpu]).filter(Boolean).join(' · ')||s.state;
     listBox.append(makePopRow({
      key:'ssh:'+s.id,tone:'ssh',badge:'↗',title:s.name,
-     alertBadge:!ok?{text:'!',tone:warn?'warn':'danger',title:s.state}:null,
-     metaText:brief,metaTone:tone,sigLevel:ok?3:warn?2:1,sigTone:ok?'ok':tone,
+     alertBadge:(!ok&&!acked)?{text:'!',tone:warn?'warn':'danger',title:s.state}:null,
+     metaText:brief,metaTone:tone,sigLevel:acked?0:ok?3:warn?2:1,sigTone:acked?'':ok?'ok':tone,
      detailBuilder:detail=>{
-      const kv1=el('div','pop-kv');kv1.append(el('span','',s.state),el('strong','',s.latency||'—'));
+      const kv1=el('div','pop-kv');kv1.append(el('span','',acked?`${s.state}（已确认省略）`:s.state),el('strong','',s.latency||'—'));
       const kv2=el('div','pop-kv');kv2.append(el('span','',[s.cpu,s.memory,s.available].filter(Boolean).join(' · ')||'—'),el('strong',''));
       detail.append(kv1,kv2);
       if(occ.label){
@@ -1409,6 +1514,15 @@ function renderSshTab(data,card){
       }
       if(s.target)detail.append(el('div','pop-kv-note',s.target));
       const acts=el('div','inline-actions');
+      if(unackedOff){
+       const ackBtn=el('button','mini-btn primary','已知晓 · 省略');ackBtn.type='button';
+       ackBtn.onclick=()=>ackOfflineServers([s.id]);
+       acts.append(ackBtn);
+      }else if(acked){
+       const unackBtn=el('button','mini-btn','恢复提醒');unackBtn.type='button';
+       unackBtn.onclick=()=>unackOfflineServer(s.id);
+       acts.append(unackBtn);
+      }
       if(s.connect_cmd){
        const copyBtn=el('button','mini-btn','复制 SSH');copyBtn.type='button';
        copyBtn.title=s.connect_cmd;
@@ -2509,7 +2623,9 @@ function renderSSH(servers){
  if(!servers.some(s=>s.id===revealedServer)||!servers.some(s=>s.id===prefs.server))revealedServer=null;
  restoreServerButton.hidden=!revealedServer;
  const chosen=servers.find(s=>s.id===(revealedServer||prefs.server));set(pickerButton,chosen?.name||'全部服务器');
- const filtered=servers.filter(s=>!chosen||s.id===chosen.id),wanted=new Set(filtered.map(s=>s.id));
+ const filtered=servers.filter(s=>!chosen||s.id===chosen.id)
+  .sort((a,b)=>Number(isServerAckedOffline(a))-Number(isServerAckedOffline(b)));
+ const wanted=new Set(filtered.map(s=>s.id));
  for(const node of [...serverContainer.children])if(!node.dataset?.id||!wanted.has(node.dataset.id))node.remove();
  if(!filtered.length){
   const empty=el('div','empty-state'),tip=el('p','muted','暂无 SSH 服务器配置'),add=el('button','pill primary-pill','添加服务器');
@@ -2527,17 +2643,29 @@ function renderSSH(servers){
     row2.append(occ,taskLine);
     mainCol.append(row1,row2);
     head.append(mainCol,chev);
-    head.onclick=()=>{prefs.serverExpanded??={};prefs.serverExpanded[server.id]=!(prefs.serverExpanded[server.id]!==false);renderSSH(state.ssh);savePrefs({serverExpanded:prefs.serverExpanded});};
+    head.onclick=()=>{
+     const isAck=isServerAckedOffline(server);
+     const curOpen=isAck?(prefs.serverExpanded?.[server.id]===true):(prefs.serverExpanded?.[server.id]!==false);
+     prefs.serverExpanded??={};
+     prefs.serverExpanded[server.id]=!curOpen;
+     renderSSH(state.ssh);
+     savePrefs({serverExpanded:prefs.serverExpanded});
+    };
     row.append(head,details);serverContainer.append(row);
+   }else if(serverContainer.lastChild!==row){
+    serverContainer.append(row);
    }
-   const open=prefs.serverExpanded?.[server.id]!==false,head=row.firstChild,details=row.lastChild,occData=server.occupancy||{};
+   const acked=isServerAckedOffline(server),unackedOff=isServerOfflineUnacked(server);
+   const open=acked?(prefs.serverExpanded?.[server.id]===true):(prefs.serverExpanded?.[server.id]!==false);
+   const head=row.firstChild,details=row.lastChild,occData=server.occupancy||{};
+   row.classList.toggle('is-acked',acked);
    row.dataset.open=String(open);head.setAttribute('aria-expanded',String(open));head.setAttribute('aria-label',server.name);
    set(head.querySelector('.server-name'),server.name);
    const status=head.querySelector('.server-state');
    const ok=isServerOk(server),warn=isServerWarn(server);
-   const connLabel=server.state==='连接正常'?'在线':server.state;
+   const connLabel=acked?'离线 · 已省略':(server.state==='连接正常'?'在线':server.state);
    set(status,connLabel);
-   status.dataset.health=server.health||(ok?'ok':warn?'warn':'danger');
+   status.dataset.health=acked?'muted':(server.health||(ok?'ok':warn?'warn':'danger'));
    const occPill=head.querySelector('.occ-pill');
    const taskLine=head.querySelector('.server-task-line');
    if(isServerOnline(server)&&occData.label){
@@ -2554,9 +2682,9 @@ function renderSSH(servers){
    }else{
     occPill.hidden=true;occPill.removeAttribute('data-occ');occPill.title='';
     set(occPill.querySelector('.occ-full'),'');set(occPill.querySelector('.occ-short'),'');
-    set(taskLine,ok?[server.cpu,server.memory].filter(Boolean).join(' · '):(server.available||'连接不可用，采集暂停'));
+    set(taskLine,acked?'已确认断线 · 上线后自动恢复提醒':ok?[server.cpu,server.memory].filter(Boolean).join(' · '):(server.available||'连接不可用，采集暂停'));
    }
-   const encoded=JSON.stringify(server);
+   const encoded=JSON.stringify({s:server,a:acked,u:unackedOff});
    if(row.dataset.rendered!==encoded){
     row.dataset.rendered=encoded;
     const resources=el('div','resources');
@@ -2580,6 +2708,16 @@ function renderSSH(servers){
     }
     children.push(resources,el('div','target',server.target),updEl);
     const actRow=el('div','server-actions');
+    if(unackedOff){
+     const ackBtn=el('button','mini-btn primary','已知晓 · 省略');ackBtn.type='button';
+     ackBtn.title='确认已知晓此次断线，不再提示告警，重新上线后自动恢复监控';
+     ackBtn.onclick=()=>ackOfflineServers([server.id]);
+     actRow.append(ackBtn);
+    }else if(acked){
+     const unackBtn=el('button','mini-btn','恢复提醒');unackBtn.type='button';
+     unackBtn.onclick=()=>unackOfflineServer(server.id);
+     actRow.append(unackBtn);
+    }
     if(server.connect_cmd){
      const copyBtn=el('button','mini-btn','复制 SSH');copyBtn.type='button';
      copyBtn.title=server.connect_cmd;
@@ -3611,6 +3749,15 @@ window.workbench={get ready(){return ready;},get tokensReady(){return ready&&sta
  if(state.ssh.length){prefs.server=state.ssh[0].id;last.ssh=null;renderSSH(state.ssh);}
  const filter=serverContainer.querySelectorAll('.server').length===(state.ssh.length?1:0);
  prefs=saved;applyPrefs();last.ssh=null;renderSSH(state.ssh);
+ // Verify acknowledged offline server suppresses mascot alert cleanly
+ const fakeOff={id:'__verify_off__',name:'测试断线机',online:false,health:'danger',state:'连接中断'};
+ const fakeData={tokens:{total:0,active_ts:{}},quotas:{},balance:{},sources_health:[],ssh:[fakeOff]};
+ prefs.ackOfflineSsh=[];
+ const moodBeforeAck=computeWangMood(fakeData).mood;
+ prefs.ackOfflineSsh=['__verify_off__'];
+ const moodAfterAck=computeWangMood(fakeData).mood;
+ prefs.ackOfflineSsh=saved.ackOfflineSsh||[];
+ const ackOfflineOk=(moodBeforeAck==='alert'&&moodAfterAck==='chill');
  const wangRect=$('#wang-mascot')?.getBoundingClientRect();
  return {ready,mode:windowMode,section_count:Object.keys(sections).length,fold_roundtrip:folds.every(Boolean),compact_summaries:Boolean(compact),
   mode_roundtrip:popTabs===4&&popRows>0&&floatPressed&&floatShowsSections,
@@ -3622,5 +3769,6 @@ window.workbench={get ready(){return ready;},get tokensReady(){return ready&&sta
   wang_mascot:Boolean($('#wang-mascot svg.wang-svg')),
   wang_mascot_size:wangRect?Math.round(wangRect.width):0,
   float_ball:floatBallOk,
+  ack_offline_ssh:ackOfflineOk,
   liquid_filters:document.querySelectorAll('#lg-defs filter').length,theme:prefs.theme,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio},errors:Object.keys(state?.errors||{})};
 }};

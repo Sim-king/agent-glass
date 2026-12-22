@@ -4234,6 +4234,19 @@ button.hm-cell:not(:disabled):active { transform: scale(1.06); }
   margin-top: 8px;
   display: flex;
   justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.server.is-acked {
+  opacity: .66;
+  transition: opacity .16s ease;
+}
+.server.is-acked:hover {
+  opacity: .92;
+}
+.server-state[data-health="muted"] {
+  color: var(--muted);
+  background: var(--raised);
 }
 
 /* ============================================================================

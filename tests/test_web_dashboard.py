@@ -403,3 +403,18 @@ class GuiOptimizationTests(unittest.TestCase):
                 self.assertTrue(bridge.snapshot()['shaded'])
                 bridge.action('set_shade',{'shaded':False})
                 self.assertFalse(bridge.snapshot()['shaded'])
+
+    def test_ack_offline_ssh_preference_validates_dedupes_and_persists(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'web-ui.json'
+            with patch('web_dashboard.PREFS',path),patch('web_dashboard.DATA',Path(temp)):
+                bridge=Bridge(MagicMock());bridge._window=MagicMock()
+                self.assertTrue(bridge.action('prefs',{'ackOfflineSsh':['srv-1','srv-2','srv-1']}))
+                self.assertEqual(load_prefs()['ackOfflineSsh'],['srv-1','srv-2'])
+                self.assertTrue(bridge.action('prefs',{'ackOfflineSsh':[]}))
+                self.assertEqual(load_prefs()['ackOfflineSsh'],[])
+                for bad in ('srv-1',[''],[123],['a'*200],[f's{i}' for i in range(65)]):
+                    with self.subTest(bad=bad):
+                        with self.assertRaises(ValueError):bridge.action('prefs',{'ackOfflineSsh':bad})
+                path.write_text('{"ackOfflineSsh":["ok",123,"","ok"]}')
+                self.assertEqual(load_prefs()['ackOfflineSsh'],['ok'])

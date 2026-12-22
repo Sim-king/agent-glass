@@ -72,7 +72,7 @@ def load_prefs():
             clean={k:v for k,v in raw.items() if k in
                 {'theme','glass','style','shadePins','expanded','server','serverExpanded','compact','beforeCompact','opacity','geometry',
                  'detailHeight','compactHeight','tokenView','windowMode','popoverTab','popoverExpanded',
-                 'mainGeometry','floatGeometry','floatBallPos','mainLayoutInit','floatStripReady','startMinimized','notifications'}}
+                 'mainGeometry','floatGeometry','floatBallPos','ackOfflineSsh','mainLayoutInit','floatStripReady','startMinimized','notifications'}}
             # A hand-edited or truncated file must not reach the page as a
             # wrong type: the front end writes booleans into these maps.
             if clean.get('theme') not in ('dark','light'):clean.pop('theme',None)
@@ -100,6 +100,17 @@ def load_prefs():
                 bp=clean['floatBallPos']
                 if not isinstance(bp,dict) or type(bp.get('x')) is not int or type(bp.get('y')) is not int:
                     clean.pop('floatBallPos',None)
+            if 'ackOfflineSsh' in clean:
+                ack=clean['ackOfflineSsh']
+                if isinstance(ack,list):
+                    seen=[]
+                    for item in ack:
+                        if isinstance(item,str) and 0<len(item)<=128 and item not in seen:
+                            seen.append(item)
+                        if len(seen)>=64:break
+                    clean['ackOfflineSsh']=seen
+                else:
+                    clean.pop('ackOfflineSsh',None)
             for key in ('compact','mainLayoutInit','floatStripReady','startMinimized','notifications'):
                 if key in clean and type(clean[key]) is not bool:clean.pop(key)
             if 'server' in clean and clean['server'] is not None and not isinstance(clean['server'],str):
@@ -308,7 +319,7 @@ class Bridge:
         if command=='prefs':
             allowed={'theme','glass','style','shadePins','expanded','server','serverExpanded','compact','beforeCompact','opacity',
                      'detailHeight','compactHeight','tokenView','windowMode','popoverTab','popoverExpanded',
-                     'mainLayoutInit','startMinimized','notifications'}
+                     'ackOfflineSsh','mainLayoutInit','startMinimized','notifications'}
             updates={k:v for k,v in args.items() if k in allowed}
             if 'theme' in updates and updates['theme'] not in ('dark','light'):raise ValueError('未知主题')
             if 'glass' in updates and updates['glass'] not in ('liquid','acrylic','mica','solid'):raise ValueError('未知玻璃质感')
@@ -318,6 +329,11 @@ class Bridge:
                 valid_pins=('tokens','lowest','deepseek','ssh')
                 if not isinstance(pins,list) or len(pins)!=2 or len(set(pins))!=2 or any(p not in valid_pins for p in pins):
                     raise ValueError('悬浮条固定指标需选择 2 项')
+            if 'ackOfflineSsh' in updates:
+                ack=updates['ackOfflineSsh']
+                if not isinstance(ack,list) or len(ack)>64 or any(not isinstance(x,str) or not x or len(x)>128 for x in ack):
+                    raise ValueError('无效的已忽略离线服务器列表')
+                updates['ackOfflineSsh']=list(dict.fromkeys(ack))
             if 'tokenView' in updates and updates['tokenView'] not in ('agent','model'):raise ValueError('未知 Tokens 视图')
             if 'windowMode' in updates and updates['windowMode'] not in ('main','float'):raise ValueError('无效窗口模式')
             if 'popoverTab' in updates and updates['popoverTab'] not in ('agent','quotas','usage','ssh'):raise ValueError('未知页签')
