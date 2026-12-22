@@ -424,7 +424,7 @@ def main():
         except (OSError,EOFError):pass
     start_hidden=(not preview) and bool(prefs.get('startMinimized'))
     if bridge._mode=='float':
-        width,height=(86,86)
+        width,height=(104,104)
     elif bridge._mode=='popover':
         width,height=(420,460)
     else:

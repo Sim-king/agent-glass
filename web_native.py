@@ -8,8 +8,8 @@ from ctypes import wintypes
 
 HT={'nw':13,'ne':14,'sw':16,'se':17,'n':12,'s':15,'w':10,'e':11}
 GESTURE_NODE='__agentglass_native_gesture_v1__'
-BALL_SIZE=86
-PLATTER_SIZE=356
+BALL_SIZE=104
+PLATTER_SIZE=384
 
 
 def decode_gesture_message(raw, now=None):
@@ -661,9 +661,6 @@ def install(window,bridge,icon_path,start_hidden=False):
                     form.MinimumSize=Size(nw,nh)
                     win32gui.SetWindowPos(hwnd,0,nx,ny,nw,nh,win32con.SWP_NOZORDER|win32con.SWP_NOACTIVATE)
                     logical.update(dpi=cur_dpi,width=nw/scale,height=nh/scale)
-                    form.Activate()
-                    try:win32gui.SetForegroundWindow(hwnd)
-                    except (OSError,win32gui.error):pass
                 _notify_js_shaded(shaded)
             finally:
                 logical['updating']=False

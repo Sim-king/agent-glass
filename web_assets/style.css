@@ -4322,23 +4322,23 @@ button.hm-cell:not(:disabled):active { transform: scale(1.06); }
   cursor: pointer;
   overflow: visible;
   touch-action: none;
-  background: radial-gradient(120% 100% at 32% 18%, rgba(255, 255, 255, .24), rgba(30, 34, 48, .92) 56%, rgba(16, 18, 28, .96));
-  border: 1.5px solid color-mix(in srgb, var(--accent) 48%, rgba(255, 255, 255, .32));
+  background: radial-gradient(120% 100% at 32% 18%, rgba(255, 255, 255, .26), rgba(30, 34, 48, .94) 56%, rgba(16, 18, 28, .97));
+  border: 1.5px solid color-mix(in srgb, var(--accent) 48%, rgba(255, 255, 255, .36));
   box-shadow:
-    inset 0 1.5px 1px rgba(255, 255, 255, .42),
-    inset 0 -3px 8px rgba(0, 0, 0, .28),
-    0 5px 14px rgba(0, 0, 0, .42),
-    0 0 0 1px rgba(0, 0, 0, .22);
+    inset 0 1.5px 1px rgba(255, 255, 255, .44),
+    inset 0 -3px 7px rgba(0, 0, 0, .28),
+    0 3px 10px rgba(0, 0, 0, .28),
+    0 0 0 1px rgba(0, 0, 0, .14);
   transition: transform 220ms var(--spring), box-shadow .2s ease, border-color .2s ease;
 }
 :root[data-theme=light] .float-ball {
   background: radial-gradient(120% 100% at 32% 18%, #ffffff, rgba(242, 245, 255, .96) 62%, rgba(224, 231, 255, .96));
-  border-color: color-mix(in srgb, var(--accent) 42%, rgba(255, 255, 255, .85));
+  border-color: color-mix(in srgb, var(--accent) 42%, rgba(255, 255, 255, .88));
   box-shadow:
     inset 0 1.5px 1px rgba(255, 255, 255, .95),
-    inset 0 -3px 8px rgba(79, 70, 229, .10),
-    0 5px 14px rgba(15, 23, 42, .22),
-    0 0 0 1px rgba(15, 23, 42, .08);
+    inset 0 -3px 7px rgba(79, 70, 229, .08),
+    0 3px 10px rgba(15, 23, 42, .16),
+    0 0 0 1px rgba(15, 23, 42, .06);
 }
 :root[data-style=aurora] .float-ball {
   background: radial-gradient(125% 110% at 28% 18%, rgba(124, 92, 255, .95), rgba(20, 26, 56, .95) 60%, rgba(14, 165, 233, .65));
@@ -4353,10 +4353,10 @@ button.hm-cell:not(:disabled):active { transform: scale(1.06); }
   border-color: rgba(147, 197, 253, .55);
 }
 .float-ball:hover {
-  transform: scale(1.06);
+  transform: scale(1.05);
   box-shadow:
     inset 0 1.5px 1px rgba(255, 255, 255, .52),
-    0 6px 16px color-mix(in srgb, var(--accent) 42%, rgba(0, 0, 0, .42));
+    0 4px 11px color-mix(in srgb, var(--accent) 32%, rgba(0, 0, 0, .28));
 }
 .float-ball:active {
   transform: scale(.94);
@@ -4364,45 +4364,47 @@ button.hm-cell:not(:disabled):active { transform: scale(1.06); }
 .float-ball[data-mood="working"] {
   border-color: color-mix(in srgb, var(--green) 78%, #fff);
   box-shadow:
-    inset 0 1.5px 1px rgba(255, 255, 255, .42),
-    0 4px 14px color-mix(in srgb, var(--green) 42%, rgba(0, 0, 0, .38)),
-    0 0 0 2px color-mix(in srgb, var(--green) 28%, transparent);
+    inset 0 1.5px 1px rgba(255, 255, 255, .44),
+    0 3px 9px color-mix(in srgb, var(--green) 32%, rgba(0, 0, 0, .26)),
+    0 0 0 1.5px color-mix(in srgb, var(--green) 24%, transparent);
 }
 .float-ball[data-mood="alert"] {
   border-color: color-mix(in srgb, var(--red) 82%, #fff);
   box-shadow:
-    inset 0 1.5px 1px rgba(255, 255, 255, .42),
-    0 4px 14px color-mix(in srgb, var(--red) 48%, rgba(0, 0, 0, .42)),
-    0 0 0 2px color-mix(in srgb, var(--red) 34%, transparent);
+    inset 0 1.5px 1px rgba(255, 255, 255, .44),
+    0 3px 9px color-mix(in srgb, var(--red) 38%, rgba(0, 0, 0, .28)),
+    0 0 0 1.5px color-mix(in srgb, var(--red) 28%, transparent);
 }
 .float-ball[data-mood="warn"] {
   border-color: color-mix(in srgb, var(--amber) 75%, #fff);
   box-shadow:
-    inset 0 1.5px 1px rgba(255, 255, 255, .42),
-    0 4px 14px color-mix(in srgb, var(--amber) 36%, rgba(0, 0, 0, .38));
+    inset 0 1.5px 1px rgba(255, 255, 255, .44),
+    0 3px 9px color-mix(in srgb, var(--amber) 28%, rgba(0, 0, 0, .26));
 }
 .float-ball .pet-badge {
-  top: 1px;
-  right: 1px;
-  min-width: 14px;
-  height: 14px;
-  font-size: 9.5px;
+  top: 2px;
+  right: 2px;
+  min-width: 13px;
+  height: 13px;
+  font-size: 9px;
 }
 .float-ball[data-mood="working"] .pet-badge,
 .float-ball[data-mood="warn"] .pet-badge {
   width: 9px;
   min-width: 9px;
   height: 9px;
-  top: 3px;
-  right: 3px;
-  box-shadow: 0 0 0 1.5px rgba(15, 18, 28, .85), 0 0 7px color-mix(in srgb, var(--green) 78%, transparent);
+  top: 4px;
+  right: 4px;
+  border: 1.5px solid rgba(255, 255, 255, .92);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--green) 70%, transparent);
 }
 .float-ball[data-mood="warn"] .pet-badge {
-  box-shadow: 0 0 0 1.5px rgba(15, 18, 28, .85), 0 0 6px color-mix(in srgb, var(--amber) 70%, transparent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--amber) 68%, transparent);
 }
 :root[data-theme=light] .float-ball[data-mood="working"] .pet-badge,
 :root[data-theme=light] .float-ball[data-mood="warn"] .pet-badge {
-  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, .95), 0 0 6px color-mix(in srgb, var(--green) 60%, transparent);
+  border-color: #ffffff;
+  box-shadow: 0 0 5px color-mix(in srgb, var(--green) 55%, transparent);
 }
 .float-ball[data-mood="chill"] .pet-badge {
   top: -1px;
@@ -4429,7 +4431,7 @@ button.hm-cell:not(:disabled):active { transform: scale(1.06); }
   color: #f8fafc;
   background: rgba(15, 18, 28, .92);
   border: 1px solid rgba(255, 255, 255, .24);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, .35);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .28);
 }
 :root[data-theme=light] .ball-pill {
   color: #0f172a;
@@ -4457,11 +4459,11 @@ button.hm-cell:not(:disabled):active { transform: scale(1.06); }
   transform: scale(.28) rotate(-24deg);
   opacity: 0;
   transform-origin: center center;
-  filter: drop-shadow(0 16px 28px rgba(0, 0, 0, .42)) drop-shadow(0 3px 10px rgba(0, 0, 0, .24));
+  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, .30)) drop-shadow(0 2px 6px rgba(0, 0, 0, .14));
   transition: transform 440ms cubic-bezier(.22, 1.18, .36, 1), opacity 250ms ease;
 }
 :root[data-theme=light] .orb-wheel {
-  filter: drop-shadow(0 14px 26px rgba(15, 23, 42, .18)) drop-shadow(0 3px 8px rgba(15, 23, 42, .08));
+  filter: drop-shadow(0 8px 16px rgba(15, 23, 42, .16)) drop-shadow(0 2px 6px rgba(15, 23, 42, .07));
 }
 .orbital-platter.is-open .orb-wheel {
   transform: scale(1) rotate(0deg);
@@ -4803,7 +4805,11 @@ button.hm-cell:not(:disabled):active { transform: scale(1.06); }
   height: 9px;
   top: 5px;
   right: 5px;
-  box-shadow: 0 0 0 1.5px rgba(15, 18, 28, .85), 0 0 7px color-mix(in srgb, var(--green) 78%, transparent);
+  border: 1.5px solid rgba(255, 255, 255, .92);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--green) 70%, transparent);
+}
+.platter-hub[data-mood="warn"] .pet-badge {
+  box-shadow: 0 0 6px color-mix(in srgb, var(--amber) 68%, transparent);
 }
 :root[data-visible="false"] .orb-dot,
 :root[data-visible="false"] .orb-pod.is-spinning .orb-ico {

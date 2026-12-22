@@ -245,26 +245,49 @@ const heatmapCard=(()=>{
 })();
 let wangPetCount=0,wangPetTimer=null,wangBubbleTimer=null,wangBubbleHover=false,wangLastMood='chill';
 let ballDragState=null,hubDragState=null,lastBallExpandAt=0,platterCollapseTimer=null,platterHubTimer=null;
+let ballHoverTimer=null,platterLeaveTimer=null,platterOpenedAt=0,hoverCooldownUntil=0;
 function prefersReducedMotion(){
  return Boolean(window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+function cancelBallHoverExpand(){
+ clearTimeout(ballHoverTimer);ballHoverTimer=null;
+}
+function cancelPlatterAutoCollapse(){
+ clearTimeout(platterLeaveTimer);platterLeaveTimer=null;
+}
+function schedulePlatterAutoCollapse(ms=320){
+ cancelPlatterAutoCollapse();
+ if(windowMode!=='float'||floatShaded||hubDragState?.dragged)return;
+ const wait=Math.max(ms,platterOpenedAt+650-Date.now());
+ platterLeaveTimer=setTimeout(()=>{
+  platterLeaveTimer=null;
+  if(windowMode==='float'&&!floatShaded&&!hubDragState?.dragged){
+   collapseToFloatBall(false,false);
+  }
+ },wait);
 }
 function expandFromFloatBall(){
  const now=Date.now();
  if(now-lastBallExpandAt<180)return;
  lastBallExpandAt=now;
+ cancelBallHoverExpand();
+ cancelPlatterAutoCollapse();
  clearTimeout(platterCollapseTimer);platterCollapseTimer=null;
  if(windowMode==='float'&&floatShaded){
   if(window.pywebview?.api){
-   // Wait for native resize to 340x340 before blooming so there is zero 86x86 clip or double animation
+   // Wait for native resize to 384x384 before blooming so there is zero clip or double animation
    call('set_shade',{shaded:false});
   }else{
    applyShadeUI(false);
   }
  }
 }
-function collapseToFloatBall(immediate=false){
+function collapseToFloatBall(immediate=false,manual=true){
  if(windowMode!=='float'||floatShaded)return;
+ cancelBallHoverExpand();
+ cancelPlatterAutoCollapse();
  clearTimeout(platterCollapseTimer);platterCollapseTimer=null;
+ hoverCooldownUntil=Date.now()+(manual?650:320);
  const platter=$('#orbital-platter');
  if(immediate||prefersReducedMotion()||!platter){
   applyShadeUI(true);
@@ -323,8 +346,21 @@ function initWangMascot(){
  const ball=$('#float-ball');
  if(ball){
   ball.replaceChildren(buildWangMascotSvg(),el('span','pet-badge',''),el('span','ball-pill','—'));
+  ball.addEventListener('pointerenter',()=>{
+   if(windowMode!=='float'||!floatShaded||ballDragState)return;
+   if(Date.now()<hoverCooldownUntil)return;
+   cancelBallHoverExpand();
+   ballHoverTimer=setTimeout(()=>{
+    ballHoverTimer=null;
+    if(windowMode==='float'&&floatShaded&&!ballDragState)expandFromFloatBall();
+   },160);
+  });
+  ball.addEventListener('pointerleave',()=>{
+   cancelBallHoverExpand();
+  });
   ball.addEventListener('pointerdown',e=>{
    if(e.button!==0)return;
+   cancelBallHoverExpand();
    ballDragState={sx:e.screenX,sy:e.screenY,dragged:false,pointerId:e.pointerId};
    try{ball.setPointerCapture(e.pointerId);}catch{}
   });
@@ -342,7 +378,7 @@ function initWangMascot(){
    ballDragState=null;
    if(!wasDragged&&e.button===0)expandFromFloatBall();
   });
-  ball.addEventListener('pointercancel',()=>{ballDragState=null;});
+  ball.addEventListener('pointercancel',()=>{cancelBallHoverExpand();ballDragState=null;});
   ball.addEventListener('lostpointercapture',()=>{if(ballDragState?.dragged)ballDragState=null;});
   ball.addEventListener('click',e=>{
    if(ballDragState?.dragged)return;
@@ -544,11 +580,11 @@ function initOrbitalPlatter(){
  const host=$('#orb-pods'),wheelHost=$('#orb-wheel'),hub=$('#platter-hub'),platter=$('#orbital-platter');
  if(!host||!wheelHost||!hub||!platter)return;
  const ns='http://www.w3.org/2000/svg';
- const cx=178,cy=178,rIn=54,rOut=154,rMid=105,rSwatch=146.5;
+ const cx=192,cy=192,rIn=54,rOut=154,rMid=105,rSwatch=146.5;
 
- // Build sculpted Apple-style annular glass palette SVG
+ // Build sculpted Apple-style annular glass palette SVG (384x384 canvas -> 38px shadow safety margin)
  const wheelSvg=document.createElementNS(ns,'svg');
- wheelSvg.setAttribute('viewBox','0 0 356 356');
+ wheelSvg.setAttribute('viewBox','0 0 384 384');
  wheelSvg.setAttribute('class','orb-wheel-svg');
  const defs=document.createElementNS(ns,'defs');
  // Static gradient definitions for Apple glass bezel, specular rim, and chromatic swatch shine
@@ -706,6 +742,24 @@ function initOrbitalPlatter(){
    collapseToFloatBall();
   }
  });
+ // Hovering inside the circular palette keeps it open; moving outside smoothly auto-collapses back to the ball
+ platter.addEventListener('pointermove',e=>{
+  if(windowMode!=='float'||floatShaded||hubDragState?.dragged)return;
+  const rect=platter.getBoundingClientRect();
+  const dist=Math.hypot(e.clientX-(rect.left+rect.width/2),e.clientY-(rect.top+rect.height/2));
+  if(dist<=164)cancelPlatterAutoCollapse();
+  else schedulePlatterAutoCollapse(300);
+ });
+ platter.addEventListener('pointerleave',()=>{
+  if(windowMode==='float'&&!floatShaded&&!hubDragState?.dragged){
+   schedulePlatterAutoCollapse(320);
+  }
+ });
+ document.addEventListener('mouseleave',()=>{
+  if(windowMode==='float'&&!floatShaded&&!hubDragState?.dragged){
+   schedulePlatterAutoCollapse(320);
+  }
+ });
 }
 function renderOrbitalPlatter(data,info){
  const platter=$('#orbital-platter');
@@ -817,7 +871,7 @@ function updateWangMascot(data){
    set(pill,sel==='#platter-hub'?'收起':pillInfo.text);
    pill.dataset.tone=sel==='#platter-hub'?'':pillInfo.tone;
   }
-  const hint=sel==='#float-ball'?'单击展开环绕拼盘 · 拖动移动':'单击收起悬浮球 · 拖动移动';
+  const hint=sel==='#float-ball'?'悬停或单击展开调色盘 · 拖动移动':'移出或单击收起悬浮球 · 拖动移动';
   node.title=`${tipPrefix}${info.tag}（${hint}）\n${info.detail}`;
   node.setAttribute('aria-label',`${tipPrefix}${info.tag}，${pillInfo.text}，${hint}`);
  }
@@ -1000,7 +1054,9 @@ function applyShadeUI(shaded){
   const showPlatter=(windowMode==='float'&&!floatShaded);
   platter.setAttribute('aria-hidden',String(!showPlatter));
   platter.classList.remove('is-collapsing');
+  cancelPlatterAutoCollapse();
   if(showPlatter){
+   platterOpenedAt=Date.now();
    platter.classList.remove('is-open');
    void platter.offsetWidth;
    requestAnimationFrame(()=>platter.classList.add('is-open'));
