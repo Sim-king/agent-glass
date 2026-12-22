@@ -159,6 +159,8 @@ class Bridge:
         with self._prefs_lock:result['prefs']=dict(self._prefs)
         result['mode']=self._mode
         result['shaded']=bool(self._shaded)
+        if self._preview and '--platter' in sys.argv and '--card' in sys.argv:
+            result['previewCard']='quotas'
         return result
 
     def set_mode(self,mode,height=None):
@@ -385,6 +387,12 @@ class Bridge:
             from web_native import set_window_shade
             set_window_shade(self._window,shaded)
             return {'shaded':shaded}
+        if command=='set_platter_card':
+            open_flag=args.get('open')
+            if type(open_flag) is not bool:raise ValueError('无效卡片展开状态')
+            from web_native import set_window_platter_card
+            set_window_platter_card(self._window,open_flag)
+            return {'open':open_flag}
         if command=='fit':
             height=max(260,min(1000,int(args.get('height',560))))
             from web_native import set_window_fit

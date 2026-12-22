@@ -399,6 +399,16 @@ class GuiOptimizationTests(unittest.TestCase):
         self.assertEqual((pw2,ph2),(385,660))
         self.assertEqual(px2+pw2,bx+bw)
         self.assertEqual(py2+ph2,by+bh)
+        # Side hover detail card extends left when platter is on right half, preserving exact wheel x
+        from web_native import platter_card_rect,PLATTER_CARD_EXT
+        cx_l,cy_l,cw_l,ch_l,side_l=platter_card_rect((1400,300,PLATTER_SIZE,PLATTER_SIZE),(0,0,1920,1032),scale=1.0)
+        self.assertEqual(side_l,'left')
+        self.assertEqual((cw_l,ch_l),(PLATTER_SIZE+PLATTER_CARD_EXT,PLATTER_SIZE))
+        self.assertEqual(cx_l+cw_l,1400+PLATTER_SIZE)
+        # Side hover detail card extends right when platter is on left half, preserving exact wheel x
+        cx_r,cy_r,cw_r,ch_r,side_r=platter_card_rect((40,300,PLATTER_SIZE,PLATTER_SIZE),(0,0,1920,1032),scale=1.0)
+        self.assertEqual(side_r,'right')
+        self.assertEqual((cx_r,cw_r),(40,PLATTER_SIZE+PLATTER_CARD_EXT))
         # floatBallPos validation + Bridge shaded sync
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/'web-ui.json'
@@ -414,6 +424,9 @@ class GuiOptimizationTests(unittest.TestCase):
                 self.assertTrue(bridge.snapshot()['shaded'])
                 bridge.action('set_shade',{'shaded':False})
                 self.assertFalse(bridge.snapshot()['shaded'])
+                self.assertEqual(bridge.action('set_platter_card',{'open':True}),{'open':True})
+                bridge._window._set_platter_card.assert_called_with(True)
+                with self.assertRaises(ValueError):bridge.action('set_platter_card',{'open':'yes'})
 
     def test_ack_offline_ssh_preference_validates_dedupes_and_persists(self):
         with tempfile.TemporaryDirectory() as temp:

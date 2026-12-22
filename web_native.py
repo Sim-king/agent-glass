@@ -10,6 +10,7 @@ HT={'nw':13,'ne':14,'sw':16,'se':17,'n':12,'s':15,'w':10,'e':11}
 GESTURE_NODE='__agentglass_native_gesture_v1__'
 BALL_SIZE=104
 PLATTER_SIZE=384
+PLATTER_CARD_EXT=278
 
 
 def decode_gesture_message(raw, now=None):
@@ -169,6 +170,37 @@ def collapse_platter_rect(p_rect,saved_ball,work_rect,scale=1.0,size=BALL_SIZE,m
     return ball_rect(target,work_rect,scale=scale,size=size)
 
 
+def choose_platter_card_side(p_rect,work_rect,scale=1.0,card_ext=PLATTER_CARD_EXT,margin=8):
+    """Pick 'left' or 'right' for the hover detail card so it stays inside work_rect."""
+    px,_,pw,_=p_rect
+    w_left,_,w_right,_=work_rect
+    ext=round(card_ext*scale)
+    m=round(margin*scale)
+    can_left=(px-w_left)>=(ext+m)
+    can_right=(w_right-(px+pw))>=(ext+m)
+    prefer_left=(px+pw/2)>=((w_left+w_right)/2)
+    if prefer_left:
+        return 'left' if can_left else ('right' if can_right else 'left')
+    return 'right' if can_right else ('left' if can_left else 'right')
+
+
+def platter_card_rect(p_rect,work_rect,scale=1.0,card_ext=PLATTER_CARD_EXT,margin=8):
+    """Expand a platter window sideways while keeping the circular wheel at the exact screen position."""
+    px,py,pw,ph=p_rect
+    w_left,w_top,w_right,w_bottom=work_rect
+    ext=round(card_ext*scale)
+    m=round(margin*scale)
+    side=choose_platter_card_side(p_rect,work_rect,scale=scale,card_ext=card_ext,margin=margin)
+    nw=min(pw+ext,max(pw,w_right-w_left-2*m))
+    if side=='left':
+        nx=max(w_left+m,px+pw-nw)
+    else:
+        nx=min(px,w_right-nw-m)
+        nx=max(w_left+m,nx)
+    ny=max(w_top+m,min(py,w_bottom-ph-m))
+    return round(nx),round(ny),round(nw),round(ph),side
+
+
 class TrayClickController:
     """Disambiguate Windows NotifyIcon single-click, double-click, and blur-dismiss."""
     def __init__(self,blur_grace=0.55,double_click_guard=0.65):
@@ -271,6 +303,14 @@ def set_window_shade(window,shaded):
     return False
 
 
+def set_window_platter_card(window,open_flag):
+    handler=getattr(window,'_set_platter_card',None)
+    if callable(handler):
+        handler(bool(open_flag))
+        return True
+    return False
+
+
 def pick_ssh_key_file(window):
     handler=getattr(window,'_pick_ssh_key',None)
     if callable(handler):
@@ -319,6 +359,8 @@ def install(window,bridge,icon_path,start_hidden=False):
             'last_cursor':None,
             'shaded':bridge._mode=='float',
             'platter_moved':False,
+            'card_open':False,
+            'card_side':'left',
             'unshaded_width':385,
             'unshaded_height':660,
         }
@@ -588,6 +630,27 @@ def install(window,bridge,icon_path,start_hidden=False):
             except (AttributeError,OSError):
                 pass
 
+        def _notify_js_platter_side(side,card_open=None):
+            try:
+                core=form.browser.webview.CoreWebView2
+                if core is not None:
+                    if card_open is None:
+                        core.ExecuteScriptAsync(f"window.workbench&&window.workbench.setPlatterSide&&window.workbench.setPlatterSide({json.dumps(side)})")
+                    else:
+                        flag='true' if card_open else 'false'
+                        core.ExecuteScriptAsync(f"window.workbench&&window.workbench.setPlatterCard&&window.workbench.setPlatterCard({flag},{json.dumps(side)})")
+            except (AttributeError,OSError):
+                pass
+
+        def _wheel_rect_from_current(rect,scale):
+            """Extract the circular wheel sub-rect from current window rect (even when side card is open)."""
+            ps=round(PLATTER_SIZE*scale)
+            rx,ry,rw,rh=rect[0],rect[1],rect[2]-rect[0],rect[3]-rect[1]
+            if mode_state.get('card_open') and rw>ps:
+                wx=(rect[2]-ps) if mode_state.get('card_side')=='left' else rx
+                return (wx,ry,ps,rh)
+            return (rx,ry,rw,rh)
+
         def _save_mode_geom(mode_name):
             cur_dpi=ctypes.windll.user32.GetDpiForWindow(wintypes.HWND(hwnd)) or 96
             lw=round(form.Width*96/cur_dpi);lh=round(form.Height*96/cur_dpi)
@@ -600,10 +663,11 @@ def install(window,bridge,icon_path,start_hidden=False):
                 elif mode_state.get('platter_moved'):
                     scale=cur_dpi/96
                     s=max(64,round(BALL_SIZE*scale))
+                    wx,wy,ww,wh=_wheel_rect_from_current((form.Left,form.Top,form.Right,form.Bottom),scale)
                     with bridge._prefs_lock:
                         bridge._prefs['floatBallPos']={
-                            'x':int(round(form.Left+form.Width/2-s/2)),
-                            'y':int(round(form.Top+form.Height/2-s/2)),
+                            'x':int(round(wx+ww/2-s/2)),
+                            'y':int(round(wy+wh/2-s/2)),
                         }
                         bridge._prefs['floatStripReady']=True
                         bridge._save()
@@ -616,6 +680,40 @@ def install(window,bridge,icon_path,start_hidden=False):
                 bridge._prefs[key]=entry
                 if mode_name=='main':bridge._prefs['geometry']=dict(entry)
                 bridge._save()
+
+        def apply_platter_card(open_flag):
+            if mode_state['mode']!='float' or mode_state['shaded']:return
+            open_flag=bool(open_flag)
+            if mode_state['card_open']==open_flag:
+                _notify_js_platter_side(mode_state['card_side'],open_flag)
+                return
+            mode_state['switching']=True
+            logical['updating']=True
+            try:
+                cur_dpi=ctypes.windll.user32.GetDpiForWindow(wintypes.HWND(hwnd)) or 96
+                scale=cur_dpi/96
+                monitor=win32api.MonitorFromWindow(hwnd,win32con.MONITOR_DEFAULTTONEAREST)
+                work=win32api.GetMonitorInfo(monitor)['Work']
+                rect=win32gui.GetWindowRect(hwnd)
+                wheel_rect=_wheel_rect_from_current(rect,scale)
+                if open_flag:
+                    nx,ny,nw,nh,side=platter_card_rect(wheel_rect,work,scale=scale)
+                    mode_state['card_open']=True
+                    mode_state['card_side']=side
+                else:
+                    ps=round(PLATTER_SIZE*scale)
+                    nx,ny,nw,nh=wheel_rect[0],wheel_rect[1],ps,ps
+                    side=choose_platter_card_side((nx,ny,nw,nh),work,scale=scale)
+                    mode_state['card_open']=False
+                    mode_state['card_side']=side
+                form.MinimumSize=Size(nw,nh)
+                win32gui.SetWindowPos(hwnd,0,nx,ny,nw,nh,win32con.SWP_NOZORDER|win32con.SWP_NOACTIVATE)
+                logical.update(dpi=cur_dpi,width=nw/scale,height=nh/scale)
+                _notify_js_platter_side(side,open_flag)
+            finally:
+                logical['updating']=False
+                mode_state['switching']=False
+        window._set_platter_card=lambda f:form.BeginInvoke(Action(lambda:apply_platter_card(f)))
 
         def apply_shade(shaded):
             if mode_state['mode']!='float':return
@@ -630,6 +728,8 @@ def install(window,bridge,icon_path,start_hidden=False):
                 work=win32api.GetMonitorInfo(monitor)['Work']
                 rect=win32gui.GetWindowRect(hwnd)
                 if shaded:
+                    wheel_rect=_wheel_rect_from_current(rect,scale)
+                    mode_state['card_open']=False
                     saved_ball=_pref('floatBallPos')
                     moved=bool(mode_state.get('platter_moved'))
                     b_work=work
@@ -638,7 +738,7 @@ def install(window,bridge,icon_path,start_hidden=False):
                         b_mon=win32api.MonitorFromPoint((saved_ball['x'],saved_ball['y']),win32con.MONITOR_DEFAULTTONEAREST)
                         b_work=win32api.GetMonitorInfo(b_mon)['Work']
                         b_scale=_monitor_dpi(b_mon,cur_dpi)/96
-                    nx,ny,nw,nh=collapse_platter_rect((rect[0],rect[1],rect[2]-rect[0],rect[3]-rect[1]),saved_ball,b_work,scale=b_scale,moved=moved)
+                    nx,ny,nw,nh=collapse_platter_rect(wheel_rect,saved_ball,b_work,scale=b_scale,moved=moved)
                     if moved:
                         with bridge._prefs_lock:
                             bridge._prefs['floatBallPos']={'x':int(nx),'y':int(ny)}
@@ -655,9 +755,13 @@ def install(window,bridge,icon_path,start_hidden=False):
                         bridge._prefs['floatBallPos']={'x':int(rect[0]),'y':int(rect[1])}
                         bridge._save()
                     nx,ny,nw,nh=expand_platter_rect((rect[0],rect[1],rect[2]-rect[0],rect[3]-rect[1]),work,scale=scale)
+                    side=choose_platter_card_side((nx,ny,nw,nh),work,scale=scale)
                     mode_state['shaded']=False
                     mode_state['platter_moved']=False
+                    mode_state['card_open']=False
+                    mode_state['card_side']=side
                     bridge._shaded=False
+                    _notify_js_platter_side(side,False)
                     form.MinimumSize=Size(nw,nh)
                     win32gui.SetWindowPos(hwnd,0,nx,ny,nw,nh,win32con.SWP_NOZORDER|win32con.SWP_NOACTIVATE)
                     logical.update(dpi=cur_dpi,width=nw/scale,height=nh/scale)
@@ -703,8 +807,9 @@ def install(window,bridge,icon_path,start_hidden=False):
             mode_state['switching']=True
             logical['updating']=True
             dirty['at']=None
-            if mode_state['shaded']:
+            if mode_state['shaded'] or mode_state['card_open']:
                 mode_state['shaded']=False
+                mode_state['card_open']=False
                 try:
                     cur_dpi0=ctypes.windll.user32.GetDpiForWindow(wintypes.HWND(hwnd)) or 96
                     form.MinimumSize=Size(round(350*cur_dpi0/96),round(260*cur_dpi0/96))
@@ -926,6 +1031,12 @@ def install(window,bridge,icon_path,start_hidden=False):
                 bx,by,bw,bh=ball_rect(None,work,scale=m_dpi/96)
             if preview_platter:
                 ix,iy,iw,ih=expand_platter_rect((bx,by,bw,bh),work,scale=m_dpi/96)
+                side=choose_platter_card_side((ix,iy,iw,ih),work,scale=m_dpi/96)
+                mode_state['card_side']=side
+                if '--card' in sys.argv:
+                    ix,iy,iw,ih,side=platter_card_rect((ix,iy,iw,ih),work,scale=m_dpi/96)
+                    mode_state['card_open']=True
+                    mode_state['card_side']=side
             else:
                 ix,iy,iw,ih=(bx,by,bw,bh)
             apply_glass()
@@ -1004,7 +1115,7 @@ def install(window,bridge,icon_path,start_hidden=False):
         form.FormClosed+=closing
         # Keep .NET event handlers, tray and timer alive for the window lifetime.
         bridge._native_refs=(icon,menu,timer,tick,click_timer,on_single_click_fire,on_tray_click,on_tray_double_click,
-            on_deactivate,open_mode,apply_fit,apply_shade,closing,changed,gesture_timer,gesture_tick,start_gesture,
+            on_deactivate,open_mode,apply_fit,apply_shade,apply_platter_card,closing,changed,gesture_timer,gesture_tick,start_gesture,
             native_message,configure_webview,restore_opacity,on_system_pref,apply_glass,pick_ssh_key_sync)
         # Disallow navigation away from this local UI; the JS bridge must not
         # be carried into a remote page. All external assets are also blocked.
