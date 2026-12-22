@@ -9,7 +9,7 @@ from ctypes import wintypes
 HT={'nw':13,'ne':14,'sw':16,'se':17,'n':12,'s':15,'w':10,'e':11}
 GESTURE_NODE='__agentglass_native_gesture_v1__'
 BALL_SIZE=86
-PLATTER_SIZE=340
+PLATTER_SIZE=356
 
 
 def decode_gesture_message(raw, now=None):

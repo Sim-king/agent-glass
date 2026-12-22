@@ -520,35 +520,136 @@ function computeBallPill(data,info){
  return {text:info.tag||'在线',tone:''};
 }
 const ORBITAL_SPECS=[
- {id:'tokens',angle:-90,label:'今日用量'},
- {id:'quotas',angle:-30,label:'最低额度'},
- {id:'ssh',angle:30,label:'SSH'},
- {id:'main',angle:90,label:'大窗口'},
- {id:'deepseek',angle:150,label:'DeepSeek'},
- {id:'refresh',angle:-150,label:'刷新'}
+ {id:'tokens',angle:-90,label:'今日用量',hue:'mint'},
+ {id:'quotas',angle:-30,label:'最低额度',hue:'sky'},
+ {id:'ssh',angle:30,label:'SSH',hue:'iris'},
+ {id:'main',angle:90,label:'大窗口',hue:'cobalt'},
+ {id:'deepseek',angle:150,label:'DeepSeek',hue:'orchid'},
+ {id:'refresh',angle:-150,label:'刷新',hue:'amber'}
 ];
 const orbPodEls={};
+function polarPt(cx,cy,r,deg){
+ const rad=deg*Math.PI/180;
+ return [cx+r*Math.cos(rad),cy+r*Math.sin(rad)];
+}
+function annularWedgePath(cx,cy,rIn,rOut,startDeg,endDeg){
+ const [ox0,oy0]=polarPt(cx,cy,rOut,startDeg);
+ const [ox1,oy1]=polarPt(cx,cy,rOut,endDeg);
+ const [ix1,iy1]=polarPt(cx,cy,rIn,endDeg);
+ const [ix0,iy0]=polarPt(cx,cy,rIn,startDeg);
+ const large=Math.abs(endDeg-startDeg)>180?1:0;
+ return `M ${ox0.toFixed(2)} ${oy0.toFixed(2)} A ${rOut} ${rOut} 0 ${large} 1 ${ox1.toFixed(2)} ${oy1.toFixed(2)} L ${ix1.toFixed(2)} ${iy1.toFixed(2)} A ${rIn} ${rIn} 0 ${large} 0 ${ix0.toFixed(2)} ${iy0.toFixed(2)} Z`;
+}
 function initOrbitalPlatter(){
- const host=$('#orb-pods'),hub=$('#platter-hub'),platter=$('#orbital-platter');
- if(!host||!hub||!platter)return;
- const R=112;
+ const host=$('#orb-pods'),wheelHost=$('#orb-wheel'),hub=$('#platter-hub'),platter=$('#orbital-platter');
+ if(!host||!wheelHost||!hub||!platter)return;
+ const ns='http://www.w3.org/2000/svg';
+ const cx=178,cy=178,rIn=54,rOut=154,rMid=105,rSwatch=146.5;
+
+ // Build sculpted Apple-style annular glass palette SVG
+ const wheelSvg=document.createElementNS(ns,'svg');
+ wheelSvg.setAttribute('viewBox','0 0 356 356');
+ wheelSvg.setAttribute('class','orb-wheel-svg');
+ const defs=document.createElementNS(ns,'defs');
+ // Static gradient definitions for Apple glass bezel, specular rim, and chromatic swatch shine
+ defs.innerHTML=
+  '<radialGradient id="pal-disc-dark" cx="34%" cy="22%" r="76%">'
+  +'<stop offset="0%" stop-color="rgba(56,62,86,0.92)"/>'
+  +'<stop offset="52%" stop-color="rgba(26,29,42,0.93)"/>'
+  +'<stop offset="100%" stop-color="rgba(16,18,28,0.96)"/>'
+  +'</radialGradient>'
+  +'<radialGradient id="pal-disc-light" cx="34%" cy="22%" r="76%">'
+  +'<stop offset="0%" stop-color="rgba(255,255,255,0.96)"/>'
+  +'<stop offset="58%" stop-color="rgba(244,246,252,0.94)"/>'
+  +'<stop offset="100%" stop-color="rgba(232,236,248,0.95)"/>'
+  +'</radialGradient>'
+  +'<linearGradient id="pal-rim-grad" x1="15%" y1="5%" x2="85%" y2="95%">'
+  +'<stop offset="0%" stop-color="rgba(255,255,255,0.58)"/>'
+  +'<stop offset="40%" stop-color="rgba(255,255,255,0.16)"/>'
+  +'<stop offset="72%" stop-color="rgba(255,255,255,0.06)"/>'
+  +'<stop offset="100%" stop-color="rgba(255,255,255,0.28)"/>'
+  +'</linearGradient>'
+  +'<linearGradient id="pal-rim-light" x1="15%" y1="5%" x2="85%" y2="95%">'
+  +'<stop offset="0%" stop-color="rgba(255,255,255,0.98)"/>'
+  +'<stop offset="50%" stop-color="rgba(148,163,184,0.22)"/>'
+  +'<stop offset="100%" stop-color="rgba(255,255,255,0.82)"/>'
+  +'</linearGradient>';
+ wheelSvg.append(defs);
+
+ // Sculpted frosted outer glass annulus (with central cutout via evenodd)
+ const outerBase=document.createElementNS(ns,'path');
+ outerBase.setAttribute('class','pal-base-ring');
+ outerBase.setAttribute('fill-rule','evenodd');
+ outerBase.setAttribute('d',
+  `M ${cx} ${cy-rOut} A ${rOut} ${rOut} 0 1 0 ${cx} ${cy+rOut} A ${rOut} ${rOut} 0 1 0 ${cx} ${cy-rOut} Z `
+  +`M ${cx} ${cy-rIn} A ${rIn} ${rIn} 0 1 1 ${cx} ${cy+rIn} A ${rIn} ${rIn} 0 1 1 ${cx} ${cy-rIn} Z`
+ );
+ wheelSvg.append(outerBase);
+
+ // Inner glass moat bezel + subtle outer bevel
+ const innerBezel=document.createElementNS(ns,'circle');
+ innerBezel.setAttribute('cx',String(cx));innerBezel.setAttribute('cy',String(cy));innerBezel.setAttribute('r',String(rIn));
+ innerBezel.setAttribute('class','pal-inner-bezel');
+ const outerBezel=document.createElementNS(ns,'circle');
+ outerBezel.setAttribute('cx',String(cx));outerBezel.setAttribute('cy',String(cy));outerBezel.setAttribute('r',String(rOut-0.6));
+ outerBezel.setAttribute('class','pal-outer-bezel');
+ wheelSvg.append(innerBezel,outerBezel);
+
+ const wedgeGroupHost=document.createElementNS(ns,'g');
+ wedgeGroupHost.setAttribute('class','pal-wedges');
+ wheelSvg.append(wedgeGroupHost);
+
  host.replaceChildren();
+ const triggerPod=id=>{
+  if(id==='refresh'){
+   $('#refresh')?.click();
+   toast('正在同步全部状态…','info');
+   return;
+  }
+  openMainAndJump(id);
+ };
+
  ORBITAL_SPECS.forEach((spec,idx)=>{
+  const startDeg=spec.angle-29.15,endDeg=spec.angle+29.15;
+  const g=document.createElementNS(ns,'g');
+  g.setAttribute('class','pal-wedge');
+  g.dataset.pod=spec.id;
+  g.dataset.hue=spec.hue;
   const rad=spec.angle*Math.PI/180;
-  const ox=(Math.cos(rad)*R).toFixed(1)+'px';
-  const oy=(Math.sin(rad)*R).toFixed(1)+'px';
-  const pod=el('button','orb-pod');pod.type='button';pod.dataset.pod=spec.id;
+  g.style.setProperty('--hx',(Math.cos(rad)*3).toFixed(2)+'px');
+  g.style.setProperty('--hy',(Math.sin(rad)*3).toFixed(2)+'px');
+  g.style.setProperty('--delay',`${idx*24}ms`);
+
+  const slice=document.createElementNS(ns,'path');
+  slice.setAttribute('class','pal-slice');
+  slice.setAttribute('d',annularWedgePath(cx,cy,rIn+2,rOut-2,startDeg,endDeg));
+
+  const swatch=document.createElementNS(ns,'path');
+  swatch.setAttribute('class','pal-swatch');
+  swatch.setAttribute('d',arcPath(cx,cy,rSwatch,spec.angle-22.5,spec.angle+22.5));
+
+  const glint=document.createElementNS(ns,'path');
+  glint.setAttribute('class','pal-glint');
+  glint.setAttribute('d',arcPath(cx,cy,rIn+4.5,spec.angle-22,spec.angle+22));
+
+  g.append(slice,swatch,glint);
+  wedgeGroupHost.append(g);
+
+  // Centroid HTML typography & accessible button overlay
+  const ox=(Math.cos(rad)*rMid).toFixed(1)+'px';
+  const oy=(Math.sin(rad)*rMid).toFixed(1)+'px';
+  const pod=el('button','orb-pod');pod.type='button';pod.dataset.pod=spec.id;pod.dataset.hue=spec.hue;
   pod.style.setProperty('--ox',ox);
   pod.style.setProperty('--oy',oy);
-  pod.style.setProperty('--delay',`${idx*32}ms`);
-  pod.style.setProperty('--rev-delay',`${(ORBITAL_SPECS.length-1-idx)*18}ms`);
+  pod.style.setProperty('--delay',`${idx*26}ms`);
+  pod.style.setProperty('--rev-delay',`${(ORBITAL_SPECS.length-1-idx)*16}ms`);
   const val=el('strong','orb-val','—');
   const lbl=el('span','orb-lbl',spec.label);
   const sub=el('small','orb-sub','');
   if(spec.id==='main'){
    const ico=svg('pin');ico.classList.add('orb-ico');
    val.replaceChildren(ico);
-   sub.textContent='工作台';
+   sub.textContent='主工作台';
   }else if(spec.id==='refresh'){
    const ico=svg('refresh');ico.classList.add('orb-ico');
    val.replaceChildren(ico);
@@ -556,18 +657,23 @@ function initOrbitalPlatter(){
   }
   const dot=el('i','orb-dot');dot.hidden=true;
   pod.append(dot,val,lbl,sub);
-  pod.addEventListener('click',e=>{
-   e.stopPropagation();
-   if(spec.id==='refresh'){
-    $('#refresh')?.click();
-    toast('正在同步全部状态…','info');
-    return;
-   }
-   openMainAndJump(spec.id);
-  });
+
+  const setHover=on=>{
+   g.classList.toggle('is-hover',on);
+   pod.classList.toggle('is-hover',on);
+  };
+  g.addEventListener('pointerenter',()=>setHover(true));
+  g.addEventListener('pointerleave',()=>setHover(false));
+  pod.addEventListener('pointerenter',()=>setHover(true));
+  pod.addEventListener('pointerleave',()=>setHover(false));
+  g.addEventListener('click',e=>{e.stopPropagation();triggerPod(spec.id);});
+  pod.addEventListener('click',e=>{e.stopPropagation();triggerPod(spec.id);});
+
   host.append(pod);
-  orbPodEls[spec.id]={pod,val,lbl,sub,dot};
+  orbPodEls[spec.id]={pod,wedge:g,val,lbl,sub,dot};
  });
+ wheelHost.replaceChildren(wheelSvg);
+
  hub.replaceChildren(buildWangMascotSvg(),el('span','pet-badge',''),el('span','ball-pill','收起'));
  hub.addEventListener('pointerdown',e=>{
   if(e.button!==0)return;
@@ -594,9 +700,9 @@ function initOrbitalPlatter(){
  hub.addEventListener('keydown',e=>{
   if(e.key==='Enter'||e.key===' '){e.preventDefault();collapseToFloatBall();}
  });
- // Clicking the transparent empty ring/backdrop collapses smoothly back to the ball
+ // Clicking the transparent exterior around the palette wheel collapses smoothly back to the ball
  platter.addEventListener('click',e=>{
-  if(e.target===platter||e.target.classList.contains('orb-halo')||e.target===host){
+  if(e.target===platter||e.target===wheelHost||e.target===wheelSvg||e.target===host){
    collapseToFloatBall();
   }
  });
@@ -605,6 +711,10 @@ function renderOrbitalPlatter(data,info){
  const platter=$('#orbital-platter');
  if(!platter||!orbPodEls.tokens)return;
  platter.dataset.mood=info?.mood||'chill';
+ const syncTone=(item,tone)=>{
+  item.pod.dataset.tone=tone||'';
+  if(item.wedge)item.wedge.dataset.tone=tone||'';
+ };
  // 1. Tokens pod
  const tok=orbPodEls.tokens;
  const live=getLiveAgents(data?.tokens);
@@ -612,7 +722,7 @@ function renderOrbitalPlatter(data,info){
  set(tok.sub,live.length?`${live.length} 活跃中`:'今日 Tokens');
  tok.dot.hidden=!live.length;
  tok.dot.dataset.tone='ok';
- tok.pod.dataset.tone=data?.errors?.tokens?'warn':live.length?'ok':'';
+ syncTone(tok,data?.errors?.tokens?'warn':live.length?'ok':'');
  tok.pod.title=data?.tokens?.total!=null?`今日已用 ${format(data.tokens.total)} tokens（点击查看 7 天明细）`:'点击查看用量明细';
  // 2. Lowest quota pod
  const qPod=orbPodEls.quotas;
@@ -624,7 +734,7 @@ function renderOrbitalPlatter(data,info){
   set(qPod.val,(ov.worst.meter.limited?'限 ':'')+pct+'%');
   set(qPod.lbl,ov.worst.provLabel);
   set(qPod.sub,old?'上次数据':shortQuotaLabel(ov.worst.meter.label));
-  qPod.pod.dataset.tone=tone;
+  syncTone(qPod,tone);
   qPod.dot.hidden=!(tone==='danger'||tone==='warn');
   qPod.dot.dataset.tone=tone;
   qPod.pod.title=`${ov.worst.provLabel} · ${ov.worst.meter.label} 剩余 ${pct}%（点击打开大窗口定位）`;
@@ -632,7 +742,7 @@ function renderOrbitalPlatter(data,info){
   set(qPod.val,ov.failedProviders.length?'异常':'—');
   set(qPod.lbl,'最低额度');
   set(qPod.sub,ov.failedProviders.length?'读取失败':'等待中');
-  qPod.pod.dataset.tone=ov.failedProviders.length?'warn':'';
+  syncTone(qPod,ov.failedProviders.length?'warn':'');
   qPod.dot.hidden=!ov.failedProviders.length;
   qPod.dot.dataset.tone='warn';
   qPod.pod.title='点击查看额度与余额详情';
@@ -649,7 +759,7 @@ function renderOrbitalPlatter(data,info){
  set(sPod.val,!allSsh.length?'—':activeSsh.length?`${up}/${activeSsh.length}`:'已省略');
  const focusSrv=sshFocus(activeSsh);
  set(sPod.sub,unackedOff.length?`${unackedOff.length} 台断线`:warnSsh.length?'状态异常':ackedOff.length?`省 ${ackedOff.length} 台`:(focusSrv?sshShortState(focusSrv):'未配置'));
- sPod.pod.dataset.tone=sshTone;
+ syncTone(sPod,sshTone);
  sPod.dot.hidden=!(unackedOff.length||warnSsh.length);
  sPod.dot.dataset.tone=unackedOff.length?'danger':'warn';
  sPod.pod.title=allSsh.length?`SSH ${up}/${activeSsh.length} 在线`+(ackedOff.length?`（已省略 ${ackedOff.length} 台断线）`:'')+' · 点击查看详情':'点击配置 SSH 服务器';
@@ -664,14 +774,14 @@ function renderOrbitalPlatter(data,info){
   set(dPod.val,sign+(total>=100?Math.round(total):fmtMoney(total)));
   set(dPod.sub,dsErr||dsStale?'上次余额':data.balance?.available===false?'不可调用':'可调用');
   const dTone=dsErr||dsStale?'warn':data.balance?.available===false?'danger':'ok';
-  dPod.pod.dataset.tone=dTone;
+  syncTone(dPod,dTone);
   dPod.dot.hidden=!(dTone==='danger'||dTone==='warn');
   dPod.dot.dataset.tone=dTone;
   dPod.pod.title=`DeepSeek 余额 ${sign}${fmtMoney(dsBal.total)}（点击查看详情）`;
  }else{
   set(dPod.val,dsErr?'异常':'—');
   set(dPod.sub,dsErr?'需检查':'待更新');
-  dPod.pod.dataset.tone=dsErr?'warn':'';
+  syncTone(dPod,dsErr?'warn':'');
   dPod.dot.hidden=!dsErr;
   dPod.dot.dataset.tone='warn';
   dPod.pod.title=dsErr?`DeepSeek 读取异常：${data.errors.deepseek}`:'点击查看 DeepSeek 余额';
