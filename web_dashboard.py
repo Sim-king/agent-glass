@@ -72,7 +72,7 @@ def load_prefs():
             clean={k:v for k,v in raw.items() if k in
                 {'theme','glass','style','shadePins','expanded','server','serverExpanded','compact','beforeCompact','opacity','geometry',
                  'detailHeight','compactHeight','tokenView','windowMode','popoverTab','popoverExpanded',
-                 'mainGeometry','floatGeometry','mainLayoutInit','floatStripReady','startMinimized','notifications'}}
+                 'mainGeometry','floatGeometry','floatBallPos','mainLayoutInit','floatStripReady','startMinimized','notifications'}}
             # A hand-edited or truncated file must not reach the page as a
             # wrong type: the front end writes booleans into these maps.
             if clean.get('theme') not in ('dark','light'):clean.pop('theme',None)
@@ -96,6 +96,10 @@ def load_prefs():
                     else:clean.pop(key)
             for key in ('geometry','mainGeometry','floatGeometry'):
                 if key in clean and not isinstance(clean[key],dict):clean.pop(key)
+            if 'floatBallPos' in clean:
+                bp=clean['floatBallPos']
+                if not isinstance(bp,dict) or type(bp.get('x')) is not int or type(bp.get('y')) is not int:
+                    clean.pop('floatBallPos',None)
             for key in ('compact','mainLayoutInit','floatStripReady','startMinimized','notifications'):
                 if key in clean and type(clean[key]) is not bool:clean.pop(key)
             if 'server' in clean and clean['server'] is not None and not isinstance(clean['server'],str):
@@ -135,6 +139,7 @@ class Bridge:
             self._mode='float'
         else:
             self._mode='main'
+        self._shaded=(self._mode=='float')
         self._cleanup_lock=threading.Lock();self._cleanup_plan=None
         self._cleanup_status={'state':'idle'}
 
@@ -142,6 +147,7 @@ class Bridge:
         result=self._backend.call('snapshot')
         with self._prefs_lock:result['prefs']=dict(self._prefs)
         result['mode']=self._mode
+        result['shaded']=bool(self._shaded)
         return result
 
     def set_mode(self,mode,height=None):
@@ -149,6 +155,7 @@ class Bridge:
         if height is not None:
             if type(height) is not int or not 260<=height<=1000:raise ValueError('无效窗口高度')
         self._mode=mode
+        self._shaded=(mode=='float')
         if mode in ('main','float'):
             with self._prefs_lock:
                 self._prefs['windowMode']=mode
@@ -358,6 +365,7 @@ class Bridge:
         if command=='set_shade':
             shaded=args.get('shaded')
             if type(shaded) is not bool:raise ValueError('无效折叠状态')
+            self._shaded=shaded if self._mode=='float' else False
             from web_native import set_window_shade
             set_window_shade(self._window,shaded)
             return {'shaded':shaded}
@@ -400,11 +408,7 @@ def main():
         except (OSError,EOFError):pass
     start_hidden=(not preview) and bool(prefs.get('startMinimized'))
     if bridge._mode=='float':
-        raw_float=prefs.get('floatGeometry') if prefs.get('floatStripReady') else None
-        float_geom=dict(raw_float) if isinstance(raw_float,dict) else {}
-        if not isinstance(float_geom.get('width'),int) or float_geom.get('width',0)>440:
-            float_geom['width']=385
-        width,height=window_size(float_geom,default=(385,700))
+        width,height=(86,86)
     elif bridge._mode=='popover':
         width,height=(420,460)
     else:
@@ -417,7 +421,7 @@ def main():
         else '#f2f2f5'
     )
     window=webview.create_window(title,str(ROOT/'web_assets/index.html'),js_api=bridge,
-        width=width,height=height,min_size=(350,260),frameless=True,easy_drag=False,
+        width=width,height=height,min_size=(72,72),frameless=True,easy_drag=False,
         resizable=True,shadow=True,on_top=(bridge._mode!='main'),background_color=bg_color,
         text_select=True,focus=not (preview and '--web-health' in sys.argv and '--keep-open' not in sys.argv))
     bridge._window=window

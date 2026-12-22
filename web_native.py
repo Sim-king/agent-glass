@@ -8,6 +8,7 @@ from ctypes import wintypes
 
 HT={'nw':13,'ne':14,'sw':16,'se':17,'n':12,'s':15,'w':10,'e':11}
 GESTURE_NODE='__agentglass_native_gesture_v1__'
+BALL_SIZE=86
 
 
 def decode_gesture_message(raw, now=None):
@@ -110,6 +111,37 @@ def main_rect(saved_geom,work_rect,scale=1.0,default_size=(860,620),max_width=12
         x=w_left+(w_right-w_left-w)//2
         y=w_top+(w_bottom-w_top-h)//2
     return round(x),round(y),round(w),round(h)
+
+
+def ball_rect(saved_pos,work_rect,scale=1.0,size=BALL_SIZE):
+    """Compute a clamped square desktop rectangle for the floating ball."""
+    w_left,w_top,w_right,w_bottom=work_rect
+    s=max(64,round(size*scale))
+    margin=round(10*scale)
+    if isinstance(saved_pos,dict) and type(saved_pos.get('x')) is int and type(saved_pos.get('y')) is int:
+        x=max(w_left+margin,min(saved_pos['x'],w_right-s-margin))
+        y=max(w_top+margin,min(saved_pos['y'],w_bottom-s-margin))
+    else:
+        x=max(w_left+margin,w_right-s-round(20*scale))
+        y=max(w_top+margin,w_bottom-s-round(96*scale))
+    return round(x),round(y),round(s),round(s)
+
+
+def expand_from_ball_rect(b_rect,panel_size,work_rect,margin=10):
+    """Anchor an expanded floating panel cleanly to the floating ball's quadrant."""
+    bx,by,bw,bh=b_rect
+    w_left,w_top,w_right,w_bottom=work_rect
+    pw=min(round(panel_size[0]),max(260,w_right-w_left-2*margin))
+    ph=min(round(panel_size[1]),max(260,w_bottom-w_top-2*margin))
+    cx=bx+bw/2
+    cy=by+bh/2
+    mid_x=(w_left+w_right)/2
+    mid_y=(w_top+w_bottom)/2
+    nx=(bx+bw-pw) if cx>=mid_x else bx
+    ny=(by+bh-ph) if cy>=mid_y else by
+    nx=max(w_left+margin,min(nx,w_right-pw-margin))
+    ny=max(w_top+margin,min(ny,w_bottom-ph-margin))
+    return round(nx),round(ny),round(pw),round(ph)
 
 
 class TrayClickController:
@@ -242,7 +274,8 @@ def install(window,bridge,icon_path,start_hidden=False):
         # pywebview sets Size before removing the native frame; WinForms then
         # preserves ClientSize, shrinking the requested size on each restart.
         form.Size=Size(round(window.initial_width*dpi/96),round(window.initial_height*dpi/96))
-        form.MinimumSize=Size(round(350*dpi/96),round(260*dpi/96))
+        init_min=(BALL_SIZE,BALL_SIZE) if bridge._mode=='float' else (350,260)
+        form.MinimumSize=Size(round(init_min[0]*dpi/96),round(init_min[1]*dpi/96))
         import win32api,win32gui,win32con
         def _monitor_dpi(monitor,fallback):
             try:
@@ -259,8 +292,9 @@ def install(window,bridge,icon_path,start_hidden=False):
             'native_dialog':False,
             'suppress_blur_until':0.0,
             'last_cursor':None,
-            'shaded':False,
-            'unshaded_height':700,
+            'shaded':bridge._mode=='float',
+            'unshaded_width':385,
+            'unshaded_height':660,
         }
         tray_clicks=TrayClickController()
         gesture={'active':False,'edge':None}
@@ -290,8 +324,10 @@ def install(window,bridge,icon_path,start_hidden=False):
                 return
             gesture['last_point']=(x,y)
             scale=(ctypes.windll.user32.GetDpiForWindow(wintypes.HWND(hwnd)) or 96)/96
-            min_h=round((48 if mode_state['shaded'] else 260)*scale)
-            left,top,right,bottom=gesture_rect(gesture['rect'],x-sx,y-sy,gesture['edge'],round(350*scale),min_h)
+            is_ball=mode_state['mode']=='float' and mode_state['shaded']
+            min_w=round((BALL_SIZE if is_ball else 350)*scale)
+            min_h=round((BALL_SIZE if is_ball else 260)*scale)
+            left,top,right,bottom=gesture_rect(gesture['rect'],x-sx,y-sy,gesture['edge'],min_w,min_h)
             flags=win32con.SWP_NOZORDER|win32con.SWP_NOACTIVATE
             if gesture['edge'] is None:flags|=win32con.SWP_NOSIZE
             win32gui.SetWindowPos(hwnd,0,left,top,right-left,bottom-top,flags)
@@ -300,11 +336,8 @@ def install(window,bridge,icon_path,start_hidden=False):
             if mode_state['mode']=='popover':
                 return
             if mode_state['shaded'] and edge is not None:
-                # A compact strip has fixed height. Map corners to horizontal
-                # native hit targets instead of entering vertical size mode.
-                if edge not in ('w','e','nw','ne','sw','se'):
-                    return
-                edge=edge[-1]
+                # Floating ball has fixed circular size; only moving is allowed.
+                return
             if win32api.GetAsyncKeyState(1)&0x8000:
                 # Delegate title dragging and edge resizing to the Windows move loop. It
                 # follows mouse messages rather than a 16 ms application timer.
@@ -380,9 +413,25 @@ def install(window,bridge,icon_path,start_hidden=False):
                 op_val=bridge._prefs.get('opacity',100)
             if mode not in ('liquid','acrylic','mica','solid'):mode='acrylic'
             dark=theme!='light'
+            is_ball=(mode_state['mode']=='float' and mode_state['shaded'])
             try:
+                if is_ball:
+                    # Pure per-pixel transparent canvas so the floating ball renders as a crisp circle
+                    # with zero rectangular DWM border, shadow, or square acrylic blur behind it.
+                    set_composition(0)
+                    ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd_ref,38,ctypes.byref(ctypes.c_int(1)),4)
+                    ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd_ref,2,ctypes.byref(ctypes.c_int(1)),4)
+                    ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd_ref,33,ctypes.byref(ctypes.c_int(1)),4)
+                    ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd_ref,34,ctypes.byref(ctypes.c_uint32(0xFFFFFFFE)),4)
+                    margins=_MARGINS(-1,-1,-1,-1)
+                    ctypes.windll.dwmapi.DwmExtendFrameIntoClientArea(hwnd_ref,ctypes.byref(margins))
+                    form.BackColor=Color.Black
+                    form.browser.webview.DefaultBackgroundColor=Color.Transparent
+                    form.Opacity=1.0
+                    return
                 ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd_ref,2,ctypes.byref(ctypes.c_int(2)),4)
                 ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd_ref,33,ctypes.byref(ctypes.c_int(2)),4)
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd_ref,34,ctypes.byref(ctypes.c_uint32(0xFFFFFFFF)),4)
                 ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd_ref,20,ctypes.byref(ctypes.c_int(1 if dark else 0)),4)
                 if mode=='solid':
                     set_composition(0)
@@ -432,7 +481,8 @@ def install(window,bridge,icon_path,start_hidden=False):
             clamped=max(0,min(100,int(value)))
             with bridge._prefs_lock:
                 mode=bridge._prefs.get('glass','acrylic')
-            level=clamped/100 if mode=='solid' else 1.0
+            is_ball=(mode_state['mode']=='float' and mode_state['shaded'])
+            level=clamped/100 if (mode=='solid' and not is_ball) else 1.0
             form.BeginInvoke(Action(lambda:setattr(form,'Opacity',level)))
         window._set_opacity=apply_opacity
 
@@ -496,15 +546,27 @@ def install(window,bridge,icon_path,start_hidden=False):
             except (AttributeError,OSError,win32gui.error):
                 pass
 
+        def _notify_js_shaded(shaded):
+            try:
+                core=form.browser.webview.CoreWebView2
+                if core is not None:
+                    flag='true' if shaded else 'false'
+                    core.ExecuteScriptAsync(f"window.workbench&&window.workbench.setShaded&&window.workbench.setShaded({flag})")
+            except (AttributeError,OSError):
+                pass
+
         def _save_mode_geom(mode_name):
             cur_dpi=ctypes.windll.user32.GetDpiForWindow(wintypes.HWND(hwnd)) or 96
             lw=round(form.Width*96/cur_dpi);lh=round(form.Height*96/cur_dpi)
             if mode_state['shaded']:
-                # A width change must not replace the expanded height with 50.
                 if mode_name!='float':return
-                lh=mode_state['unshaded_height']
+                with bridge._prefs_lock:
+                    bridge._prefs['floatBallPos']={'x':int(form.Left),'y':int(form.Top)}
+                    bridge._prefs['floatStripReady']=True
+                    bridge._save()
+                return
             if mode_name=='main' and lw<480:return
-            if mode_name in ('float','popover') and lw>440:return
+            if mode_name in ('float','popover') and (lw<320 or lw>440):return
             key='mainGeometry' if mode_name=='main' else 'floatGeometry'
             entry={'x':form.Left,'y':form.Top,'width':lw,'height':lh}
             with bridge._prefs_lock:
@@ -524,51 +586,76 @@ def install(window,bridge,icon_path,start_hidden=False):
                 scale=cur_dpi/96
                 monitor=win32api.MonitorFromWindow(hwnd,win32con.MONITOR_DEFAULTTONEAREST)
                 work=win32api.GetMonitorInfo(monitor)['Work']
-                w_left,w_top,w_right,w_bottom=work
                 rect=win32gui.GetWindowRect(hwnd)
-                cur_w=rect[2]-rect[0]
                 if shaded:
+                    cur_w_logical=round((rect[2]-rect[0])/scale)
                     cur_h_logical=round((rect[3]-rect[1])/scale)
-                    if cur_h_logical>=260:
+                    if 340<=cur_w_logical<=440 and cur_h_logical>=260:
+                        mode_state['unshaded_width']=cur_w_logical
                         mode_state['unshaded_height']=cur_h_logical
                         _save_mode_geom('float')
-                    target_h=round(50*scale)
-                    form.MinimumSize=Size(round(350*scale),round(46*scale))
-                    nx,ny=rect[0],rect[1]
+                    saved_ball=_pref('floatBallPos')
+                    if isinstance(saved_ball,dict) and type(saved_ball.get('x')) is int and type(saved_ball.get('y')) is int:
+                        b_mon=win32api.MonitorFromPoint((saved_ball['x'],saved_ball['y']),win32con.MONITOR_DEFAULTTONEAREST)
+                        b_work=win32api.GetMonitorInfo(b_mon)['Work']
+                        b_dpi=_monitor_dpi(b_mon,cur_dpi)
+                        nx,ny,nw,nh=ball_rect(saved_ball,b_work,scale=b_dpi/96)
+                    else:
+                        # Park ball near the panel's outer corner when no saved ball pos exists yet
+                        w_left,w_top,w_right,w_bottom=work
+                        ball_px=round(BALL_SIZE*scale)
+                        cx=(rect[0]+rect[2])/2
+                        cy=(rect[1]+rect[3])/2
+                        px_x=(rect[2]-ball_px) if cx>=(w_left+w_right)/2 else rect[0]
+                        px_y=(rect[3]-ball_px) if cy>=(w_top+w_bottom)/2 else rect[1]
+                        nx,ny,nw,nh=ball_rect({'x':round(px_x),'y':round(px_y)},work,scale=scale)
+                    mode_state['shaded']=True
+                    bridge._shaded=True
+                    apply_glass()
+                    form.MinimumSize=Size(nw,nh)
+                    win32gui.SetWindowPos(hwnd,0,nx,ny,nw,nh,win32con.SWP_NOZORDER|win32con.SWP_NOACTIVATE)
+                    logical.update(dpi=cur_dpi,width=nw/scale,height=nh/scale)
                 else:
-                    saved_h=mode_state.get('unshaded_height') or 700
-                    target_h=min(round(saved_h*scale),max(round(260*scale),w_bottom-w_top-16))
+                    # Save current floating ball coordinates before expanding
+                    with bridge._prefs_lock:
+                        bridge._prefs['floatBallPos']={'x':int(rect[0]),'y':int(rect[1])}
+                        bridge._save()
+                    saved_float=_pref('floatGeometry') if isinstance(_pref('floatGeometry'),dict) else {}
+                    pw_l=mode_state.get('unshaded_width') or saved_float.get('width') or 385
+                    ph_l=mode_state.get('unshaded_height') or saved_float.get('height') or 660
+                    pw_l=max(350,min(440,int(pw_l)))
+                    ph_l=max(360,min(900,int(ph_l)))
+                    nx,ny,nw,nh=expand_from_ball_rect((rect[0],rect[1],rect[2]-rect[0],rect[3]-rect[1]),(pw_l*scale,ph_l*scale),work,margin=round(10*scale))
+                    mode_state['shaded']=False
+                    bridge._shaded=False
+                    apply_glass()
                     form.MinimumSize=Size(round(350*scale),round(260*scale))
-                    nx=max(w_left+6,min(rect[0],w_right-cur_w-6))
-                    ny=max(w_top+6,min(rect[1],w_bottom-target_h-6))
-                mode_state['shaded']=shaded
-                win32gui.SetWindowPos(hwnd,0,round(nx),round(ny),round(cur_w),round(target_h),win32con.SWP_NOZORDER|win32con.SWP_NOACTIVATE)
-                logical.update(dpi=cur_dpi,width=cur_w/scale,height=target_h/scale)
-                try:
-                    core=form.browser.webview.CoreWebView2
-                    if core is not None:
-                        flag='true' if shaded else 'false'
-                        core.ExecuteScriptAsync(f"window.workbench&&window.workbench.setShaded&&window.workbench.setShaded({flag})")
-                except (AttributeError,OSError):
-                    pass
+                    win32gui.SetWindowPos(hwnd,0,nx,ny,nw,nh,win32con.SWP_NOZORDER|win32con.SWP_NOACTIVATE)
+                    logical.update(dpi=cur_dpi,width=nw/scale,height=nh/scale)
+                    form.Activate()
+                    try:win32gui.SetForegroundWindow(hwnd)
+                    except (OSError,win32gui.error):pass
+                _notify_js_shaded(shaded)
             finally:
                 logical['updating']=False
                 mode_state['switching']=False
         window._set_shade=lambda s:form.BeginInvoke(Action(lambda:apply_shade(s)))
 
         def _place_dpi_safe(x,y,w_px,h_px,m_dpi,work=None):
-            min_h=46 if mode_state['shaded'] else 260
-            form.MinimumSize=Size(round(350*m_dpi/96),round(min_h*m_dpi/96))
+            is_ball=(mode_state['mode']=='float' and mode_state['shaded'])
+            min_w=BALL_SIZE if is_ball else 350
+            min_h=BALL_SIZE if is_ball else 260
+            form.MinimumSize=Size(round(min_w*m_dpi/96),round(min_h*m_dpi/96))
             win32gui.SetWindowPos(hwnd,0,x,y,w_px,h_px,win32con.SWP_NOZORDER|win32con.SWP_NOACTIVATE)
             nd=ctypes.windll.user32.GetDpiForWindow(wintypes.HWND(hwnd)) or m_dpi
             if nd!=m_dpi and m_dpi>0:
-                form.MinimumSize=Size(round(350*nd/96),round(min_h*nd/96))
+                form.MinimumSize=Size(round(min_w*nd/96),round(min_h*nd/96))
                 w_px=round(w_px*nd/m_dpi)
                 h_px=round(h_px*nd/m_dpi)
                 if work is not None:
                     w_left,w_top,w_right,w_bottom=work
-                    w_px=min(w_px,max(240,w_right-w_left-16))
-                    h_px=min(h_px,max(240,w_bottom-w_top-16))
+                    w_px=min(w_px,max(64,w_right-w_left-16))
+                    h_px=min(h_px,max(64,w_bottom-w_top-16))
                     x=max(w_left+8,min(x,w_right-w_px-8))
                     y=max(w_top+8,min(y,w_bottom-h_px-8))
                 win32gui.SetWindowPos(hwnd,0,x,y,w_px,h_px,win32con.SWP_NOZORDER|win32con.SWP_NOACTIVATE)
@@ -608,6 +695,7 @@ def install(window,bridge,icon_path,start_hidden=False):
                         bridge._prefs['windowMode']=mode
                         bridge._save()
                 if mode=='main':
+                    mode_state['shaded']=False
                     saved=_pref('mainGeometry')
                     point=(saved['x'],saved['y']) if isinstance(saved,dict) and isinstance(saved.get('x'),int) and isinstance(saved.get('y'),int) else None
                     monitor=win32api.MonitorFromPoint(point,win32con.MONITOR_DEFAULTTONEAREST) if point else win32api.MonitorFromWindow(hwnd,win32con.MONITOR_DEFAULTTONEAREST)
@@ -616,6 +704,7 @@ def install(window,bridge,icon_path,start_hidden=False):
                     x,y,w_px,h_px=main_rect(saved,work,scale=m_dpi/96,default_size=(860,620))
                     mode_state['anchor_bottom']=False
                 elif mode=='popover':
+                    mode_state['shaded']=False
                     if cursor is None and prev_mode=='float' and bridge._visible:
                         monitor=win32api.MonitorFromWindow(hwnd,win32con.MONITOR_DEFAULTTONEAREST)
                         info=win32api.GetMonitorInfo(monitor)
@@ -637,32 +726,29 @@ def install(window,bridge,icon_path,start_hidden=False):
                         x,y,w_px,h_px,anchor_bottom=popover_rect(info['Work'],info['Monitor'],point,w_px,h_px)
                         mode_state['anchor_bottom']=anchor_bottom
                 else:
-                    saved=_pref('floatGeometry') if _pref('floatStripReady') else None
+                    # Float mode enters as a compact circular Floating Ball by default.
+                    mode_state['shaded']=True
                     mode_state['anchor_bottom']=False
-                    with bridge._prefs_lock:
-                        bridge._prefs['floatStripReady']=True
-                        bridge._save()
-                    if isinstance(saved,dict) and isinstance(saved.get('x'),int) and isinstance(saved.get('y'),int):
-                        monitor=win32api.MonitorFromPoint((saved['x'],saved['y']),win32con.MONITOR_DEFAULTTONEAREST)
+                    saved_ball=_pref('floatBallPos')
+                    if isinstance(saved_ball,dict) and type(saved_ball.get('x')) is int and type(saved_ball.get('y')) is int:
+                        monitor=win32api.MonitorFromPoint((saved_ball['x'],saved_ball['y']),win32con.MONITOR_DEFAULTTONEAREST)
                         work=win32api.GetMonitorInfo(monitor)['Work']
                         m_dpi=_monitor_dpi(monitor,cur_dpi)
-                        override=dict(saved)
-                        if height:override['height']=height
-                        x,y,w_px,h_px=main_rect(override,work,scale=m_dpi/96,default_size=(385,700),max_width=440)
+                        x,y,w_px,h_px=ball_rect(saved_ball,work,scale=m_dpi/96)
                     else:
                         monitor=win32api.MonitorFromWindow(hwnd,win32con.MONITOR_DEFAULTTONEAREST)
                         work=win32api.GetMonitorInfo(monitor)['Work']
-                        w_left,w_top,w_right,w_bottom=work
                         m_dpi=_monitor_dpi(monitor,cur_dpi)
-                        _,__,w_px,h_px=main_rect({'height':height} if height else None,work,scale=m_dpi/96,default_size=(385,700),max_width=440)
-                        x=max(w_left+12,min(form.Right-w_px,w_right-w_px-16))
-                        y=max(w_top+12,w_bottom-h_px-16) if prev_mode=='popover' else max(w_top+12,min(form.Top,w_bottom-h_px-16))
+                        x,y,w_px,h_px=ball_rect(None,work,scale=m_dpi/96)
+                apply_glass()
+                bridge._shaded=bool(mode_state['shaded'])
                 _place_dpi_safe(x,y,w_px,h_px,m_dpi,work if mode!='popover' else info['Work'])
                 if form.Opacity<=0 or _pref('opacity',100)<=0:
                     restore_opacity()
                 elif not bridge._visible:
                     bridge.set_visible(True)
                 _notify_js_mode(mode)
+                _notify_js_shaded(mode_state['shaded'])
                 mode_state['suppress_blur_until']=time.monotonic()+0.45
                 if activate:
                     form.Activate()
@@ -704,7 +790,7 @@ def install(window,bridge,icon_path,start_hidden=False):
         menu=ContextMenuStrip()
         menu.Items.Add('打开小窗口',None,EventHandler(lambda *_:open_mode('popover',activate=True)))
         menu.Items.Add('打开大窗口',None,EventHandler(lambda *_:open_mode('main',activate=True)))
-        menu.Items.Add('切换悬浮窗',None,EventHandler(lambda *_:open_mode('float',activate=True)))
+        menu.Items.Add('切换悬浮球',None,EventHandler(lambda *_:open_mode('float',activate=True)))
         menu.Items.Add(ToolStripSeparator())
         menu.Items.Add('刷新状态',None,EventHandler(lambda *_:bridge.action('refresh',{})))
         value=_pref('opacity',100)
@@ -726,6 +812,8 @@ def install(window,bridge,icon_path,start_hidden=False):
             if bridge._visible and mode_state['mode']=='float':
                 if form.Opacity<=0 or _pref('opacity',100)<=0:
                     restore_opacity()
+                elif mode_state['shaded']:
+                    apply_shade(False)
                 else:
                     form.Activate()
                     try:win32gui.SetForegroundWindow(hwnd)
@@ -795,19 +883,19 @@ def install(window,bridge,icon_path,start_hidden=False):
             try:_place_dpi_safe(ix,iy,iw,ih,m_dpi,work)
             finally:logical['updating']=False
         elif bridge._mode=='float':
-            saved=_pref('floatGeometry') if _pref('floatStripReady') else None
-            if isinstance(saved,dict) and isinstance(saved.get('x'),int) and isinstance(saved.get('y'),int):
-                monitor=win32api.MonitorFromPoint((saved['x'],saved['y']),win32con.MONITOR_DEFAULTTONEAREST)
+            saved_ball=_pref('floatBallPos')
+            mode_state['shaded']=True
+            if isinstance(saved_ball,dict) and type(saved_ball.get('x')) is int and type(saved_ball.get('y')) is int:
+                monitor=win32api.MonitorFromPoint((saved_ball['x'],saved_ball['y']),win32con.MONITOR_DEFAULTTONEAREST)
                 work=win32api.GetMonitorInfo(monitor)['Work']
                 m_dpi=_monitor_dpi(monitor,dpi)
-                ix,iy,iw,ih=main_rect(saved,work,scale=m_dpi/96,default_size=(385,700),max_width=440)
+                ix,iy,iw,ih=ball_rect(saved_ball,work,scale=m_dpi/96)
             else:
                 monitor=win32api.MonitorFromWindow(hwnd,win32con.MONITOR_DEFAULTTONEAREST)
                 work=win32api.GetMonitorInfo(monitor)['Work']
-                w_left,w_top,w_right,_=work
                 m_dpi=_monitor_dpi(monitor,dpi)
-                _,__,iw,ih=main_rect(None,work,scale=m_dpi/96,default_size=(385,700),max_width=440)
-                ix,iy=max(w_left+12,w_right-iw-20),w_top+20
+                ix,iy,iw,ih=ball_rect(None,work,scale=m_dpi/96)
+            apply_glass()
             logical['updating']=True
             try:_place_dpi_safe(ix,iy,iw,ih,m_dpi,work)
             finally:logical['updating']=False
@@ -832,8 +920,10 @@ def install(window,bridge,icon_path,start_hidden=False):
                     logical.update(width=form.Width*96/now,height=form.Height*96/now)
                 logical['dpi']=now;logical['updating']=True
                 try:
-                    min_h=46 if mode_state['shaded'] else 260
-                    form.MinimumSize=Size(round(350*now/96),round(min_h*now/96))
+                    is_ball=(mode_state['mode']=='float' and mode_state['shaded'])
+                    min_w=BALL_SIZE if is_ball else 350
+                    min_h=BALL_SIZE if is_ball else 260
+                    form.MinimumSize=Size(round(min_w*now/96),round(min_h*now/96))
                     form.Size=Size(round(logical['width']*now/96),round(logical['height']*now/96))
                 finally:logical['updating']=False
                 if mode_state['mode']!='popover':dirty['at']=time.monotonic()+.7

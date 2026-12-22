@@ -369,3 +369,37 @@ class GuiOptimizationTests(unittest.TestCase):
         ctrl.note_blur(3.00)
         self.assertFalse(ctrl.should_open_popover_on_fire(3.25))
         self.assertTrue(ctrl.should_open_popover_on_fire(3.80))
+
+    def test_floating_ball_geometry_and_prefs_persistence(self):
+        from web_native import ball_rect,expand_from_ball_rect,BALL_SIZE
+        # Default ball docks comfortably near bottom-right inside work area
+        bx,by,bw,bh=ball_rect(None,(0,0,1920,1032),scale=1.0)
+        self.assertEqual((bw,bh),(BALL_SIZE,BALL_SIZE))
+        self.assertEqual((bx,by),(1920-BALL_SIZE-20,1032-BALL_SIZE-96))
+        # Out-of-bounds saved ball position clamps cleanly inside work area
+        cx,cy,cw,ch=ball_rect({'x':9999,'y':-50},(0,0,1920,1032),scale=1.0)
+        self.assertEqual((cw,ch),(BALL_SIZE,BALL_SIZE))
+        self.assertEqual((cx,cy),(1920-BALL_SIZE-10,10))
+        # Expanding from bottom-right ball aligns panel right & bottom with ball
+        px,py,pw,ph=expand_from_ball_rect((bx,by,bw,bh),(385,660),(0,0,1920,1032),margin=10)
+        self.assertEqual((pw,ph),(385,660))
+        self.assertEqual(px+pw,bx+bw)
+        self.assertEqual(py+ph,by+bh)
+        # Expanding from top-left ball aligns panel left & top with ball
+        lx,ly,lw,lh=expand_from_ball_rect((20,20,BALL_SIZE,BALL_SIZE),(385,660),(0,0,1920,1032),margin=10)
+        self.assertEqual((lx,ly,lw,lh),(20,20,385,660))
+        # floatBallPos validation + Bridge shaded sync
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'web-ui.json'
+            path.write_text('{"floatBallPos":{"x":120,"y":240}}')
+            with patch('web_dashboard.PREFS',path),patch('web_dashboard.DATA',Path(temp)):
+                self.assertEqual(load_prefs()['floatBallPos'],{'x':120,'y':240})
+                path.write_text('{"floatBallPos":{"x":true,"y":"bad"}}')
+                self.assertNotIn('floatBallPos',load_prefs())
+                backend=MagicMock();backend.call.return_value={}
+                bridge=Bridge(backend);bridge._window=MagicMock()
+                self.assertFalse(bridge.snapshot()['shaded'])
+                bridge.action('set_mode',{'mode':'float'})
+                self.assertTrue(bridge.snapshot()['shaded'])
+                bridge.action('set_shade',{'shaded':False})
+                self.assertFalse(bridge.snapshot()['shaded'])
