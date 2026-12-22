@@ -1964,9 +1964,9 @@ th.col-active, td.col-active { background: var(--hover); }
 
 @media (max-width: 380px) {
   #frame { padding: 0 11px; }
-  .brand { gap: 4px; }
+  .brand { gap: 6px; }
   .brand h1 { font-size: 15px; }
-  .brand-mark { display: none; }
+  .brand-mark.wang-pet { width: 26px; height: 26px; border-radius: 8px; }
   .tools { gap: 0; }
   .float-pill { padding: 0 7px; font-size: 10.5px; gap: 3px; }
   .section-head { padding-left: 10px; gap: 7px; }
@@ -3941,4 +3941,291 @@ button.hm-cell:not(:disabled):active { transform: scale(1.06); }
   outline: 2px solid var(--fg);
   outline-offset: 1px;
   z-index: 3;
+}
+
+/* ============================================================================
+ * Living Wang Mascot (#wang-mascot) + Interactive Status Bubble (#wang-bubble)
+ * ============================================================================ */
+.brand-mark.wang-pet {
+  position: relative;
+  padding: 2px;
+  cursor: pointer;
+  overflow: visible;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  transition: transform 240ms var(--spring), background .18s ease, box-shadow .18s ease, border-color .18s ease;
+}
+.brand-mark.wang-pet:hover {
+  transform: translateY(-1px) scale(1.06);
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.brand-mark.wang-pet:active {
+  transform: scale(.93);
+}
+.wang-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+}
+.wang-pet .pet-fur { fill: #f7c97e; }
+.wang-pet .pet-ear-in { fill: #e0915c; opacity: .78; }
+.wang-pet .pet-muzzle { fill: #fff6e6; }
+.wang-pet .pet-eye { fill: #1b1e2b; }
+.wang-pet .pet-glint { fill: #ffffff; }
+.wang-pet .pet-arc {
+  fill: none;
+  stroke: #1b1e2b;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+.wang-pet .pet-brow {
+  fill: none;
+  stroke: #7a4219;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+}
+.wang-pet .pet-nose { fill: #232635; }
+.wang-pet .pet-mouth {
+  fill: none;
+  stroke: #3f2b1c;
+  stroke-width: 1.35;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.wang-pet .pet-blush {
+  fill: #fb7185;
+  opacity: .22;
+  transition: opacity .2s ease;
+}
+.wang-pet[data-mood="happy"] .pet-blush,
+.wang-pet[data-mood="working"] .pet-blush { opacity: .62; }
+
+/* Swap eye expression strictly by real-time mood */
+.wang-pet .pet-eyes { display: none; }
+.wang-pet[data-mood="working"] .eyes-working,
+.wang-pet[data-mood="alert"] .eyes-alert,
+.wang-pet[data-mood="warn"] .eyes-warn,
+.wang-pet[data-mood="chill"] .eyes-chill,
+.wang-pet[data-mood="happy"] .eyes-happy { display: inline; }
+
+/* Mood badge ring & corner micro-indicator */
+.wang-pet[data-mood="working"] {
+  border-color: color-mix(in srgb, var(--green) 50%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--green) 22%, transparent), 0 3px 12px color-mix(in srgb, var(--green) 24%, transparent);
+}
+.wang-pet[data-mood="alert"] {
+  border-color: color-mix(in srgb, var(--red) 62%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--red) 30%, transparent), 0 3px 12px color-mix(in srgb, var(--red) 32%, transparent);
+}
+.wang-pet[data-mood="warn"] {
+  border-color: color-mix(in srgb, var(--amber) 55%, transparent);
+}
+
+.wang-pet .pet-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 8px;
+  font-weight: 800;
+  line-height: 1;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(.6);
+  transition: opacity .18s ease, transform .2s var(--spring);
+}
+.wang-pet[data-mood="working"] .pet-badge {
+  opacity: 1;
+  transform: scale(1);
+  width: 8px;
+  min-width: 8px;
+  height: 8px;
+  top: -2px;
+  right: -2px;
+  background: var(--green);
+  box-shadow: 0 0 0 2px var(--bg), 0 0 7px color-mix(in srgb, var(--green) 75%, transparent);
+  animation: wangWorkingPulse 1.8s ease-in-out infinite;
+}
+.wang-pet[data-mood="alert"] .pet-badge {
+  opacity: 1;
+  transform: scale(1);
+  background: var(--red);
+  color: #ffffff;
+  box-shadow: 0 0 0 2px var(--bg), 0 2px 8px color-mix(in srgb, var(--red) 65%, transparent);
+  animation: wangAlertBounce 1.4s ease-in-out infinite;
+}
+.wang-pet[data-mood="warn"] .pet-badge {
+  opacity: 1;
+  transform: scale(1);
+  width: 8px;
+  min-width: 8px;
+  height: 8px;
+  top: -2px;
+  right: -2px;
+  background: var(--amber);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.wang-pet[data-mood="chill"] .pet-badge {
+  opacity: .85;
+  transform: scale(1);
+  background: transparent;
+  color: var(--muted);
+  font-size: 9px;
+  font-style: italic;
+  top: -6px;
+  right: -5px;
+  animation: wangZzzFloat 3.2s ease-in-out infinite;
+}
+
+/* Expressive SVG micro-animations */
+.wang-pet .pet-body { transform-origin: 16px 22px; }
+.wang-pet .pet-ear-l { transform-origin: 9px 11px; }
+.wang-pet .pet-ear-r { transform-origin: 23px 11px; }
+
+@keyframes wangWorkingBob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.2px); }
+}
+@keyframes wangEarPerk {
+  0%, 82%, 100% { transform: rotate(0deg); }
+  88% { transform: rotate(-9deg); }
+  94% { transform: rotate(4deg); }
+}
+@keyframes wangPetWag {
+  0% { transform: scale(1) rotate(0deg); }
+  20% { transform: scale(1.12, .92) rotate(-7deg); }
+  45% { transform: scale(.96, 1.08) rotate(7deg); }
+  70% { transform: scale(1.04, .98) rotate(-4deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+@keyframes wangWorkingPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.22); opacity: .72; }
+}
+@keyframes wangAlertBounce {
+  0%, 100% { transform: translateY(0) scale(1); }
+  45% { transform: translateY(-2px) scale(1.08); }
+}
+@keyframes wangZzzFloat {
+  0%, 100% { transform: translate(0, 1px) scale(.86); opacity: .35; }
+  50% { transform: translate(2px, -3px) scale(1.05); opacity: .9; }
+}
+
+.wang-pet[data-mood="working"] .pet-body { animation: wangWorkingBob 1.3s ease-in-out infinite; }
+.wang-pet[data-mood="working"] .pet-ear-r { animation: wangEarPerk 3.6s ease-in-out infinite; }
+.wang-pet[data-mood="alert"] .pet-ear-l { transform: rotate(-8deg) translateY(-1px); }
+.wang-pet[data-mood="alert"] .pet-ear-r { transform: rotate(8deg) translateY(-1px); }
+.wang-pet[data-mood="chill"] .pet-ear-l { transform: rotate(6deg) translateY(.6px); }
+.wang-pet[data-mood="chill"] .pet-ear-r { transform: rotate(-6deg) translateY(.6px); }
+.wang-pet.is-petted .pet-body { animation: wangPetWag 560ms var(--spring) 2; }
+
+/* Pause all mascot animations when window is hidden or reduced motion is enabled */
+:root[data-visible="false"] .wang-pet .pet-body,
+:root[data-visible="false"] .wang-pet .pet-ear-r,
+:root[data-visible="false"] .wang-pet .pet-badge {
+  animation-play-state: paused !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .wang-pet .pet-body,
+  .wang-pet .pet-ear-r,
+  .wang-pet .pet-badge {
+    animation: none !important;
+  }
+}
+
+/* Interactive Speech Bubble (#wang-bubble) */
+.wang-bubble {
+  position: fixed;
+  z-index: 120;
+  padding: 10px 12px 11px;
+  border-radius: 14px;
+  background: var(--pop);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(20px) saturate(165%);
+  color: var(--fg);
+  opacity: 0;
+  transform: translateY(-6px) scale(.96);
+  transform-origin: var(--tail-x, 22px) top;
+  transition: opacity 150ms var(--ease), transform 200ms var(--spring);
+}
+.wang-bubble.is-open {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+.wang-bubble::before {
+  content: '';
+  position: absolute;
+  top: -5px;
+  left: calc(var(--tail-x, 22px) - 5px);
+  width: 9px;
+  height: 9px;
+  background: inherit;
+  border-left: 1px solid var(--line);
+  border-top: 1px solid var(--line);
+  transform: rotate(45deg);
+}
+.wang-bub-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.wang-bub-tag {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.wang-bub-tag[data-mood="working"],
+.wang-bub-tag[data-mood="chill"] {
+  background: var(--green-soft);
+  color: var(--green);
+}
+.wang-bub-tag[data-mood="alert"] {
+  background: var(--red-soft);
+  color: var(--red);
+}
+.wang-bub-tag[data-mood="warn"] {
+  background: color-mix(in srgb, var(--amber) 18%, transparent);
+  color: var(--amber);
+}
+.wang-bub-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.wang-bub-x {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+}
+.wang-bub-x:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.wang-bub-text {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--secondary);
+  user-select: text;
+}
+.wang-bub-actions {
+  margin-top: 8px;
+  display: flex;
+  justify-content: flex-end;
 }

@@ -242,8 +242,233 @@ const heatmapCard=(()=>{
  });
  return {section,head,summary,badge,fold,body};
 })();
+let wangPetCount=0,wangPetTimer=null,wangBubbleTimer=null,wangBubbleHover=false,wangLastMood='chill';
+function buildWangMascotSvg(){
+ const ns='http://www.w3.org/2000/svg';
+ const s=document.createElementNS(ns,'svg');
+ s.setAttribute('viewBox','0 0 32 32');s.setAttribute('class','wang-svg');s.setAttribute('aria-hidden','true');
+ // Static hardcoded geometric Shiba/Corgi mascot SVG (zero untrusted content)
+ s.innerHTML=
+  '<g class="pet-body">'
+  +'<g class="pet-ear-l"><path class="pet-fur" d="M6.4 14.4 5.1 5.6c-.1-1 1-1.5 1.8-.9l6.3 5Z"/><path class="pet-ear-in" d="M7.6 12.2 6.9 7.2l3.8 3.1Z"/></g>'
+  +'<g class="pet-ear-r"><path class="pet-fur" d="M25.6 14.4 26.9 5.6c.1-1-1-1.5-1.8-.9l-6.3 5Z"/><path class="pet-ear-in" d="M24.4 12.2 25.1 7.2l-3.8 3.1Z"/></g>'
+  +'<path class="pet-fur" d="M6 16c0-5.7 4.4-8.2 10-8.2S26 10.3 26 16c0 6.8-4 11-10 11S6 22.8 6 16Z"/>'
+  +'<path class="pet-muzzle" d="M8.4 20.1c0-2.9 3.3-4.2 7.6-4.2s7.6 1.3 7.6 4.2c0 4.1-3.3 6.3-7.6 6.3s-7.6-2.2-7.6-6.3Z"/>'
+  +'<circle class="pet-blush" cx="9.8" cy="19.2" r="1.7"/><circle class="pet-blush" cx="22.2" cy="19.2" r="1.7"/>'
+  +'<g class="pet-eyes eyes-working"><circle class="pet-eye" cx="12.1" cy="15.2" r="1.75"/><circle class="pet-eye" cx="19.9" cy="15.2" r="1.75"/><circle class="pet-glint" cx="12.7" cy="14.5" r=".6"/><circle class="pet-glint" cx="20.5" cy="14.5" r=".6"/></g>'
+  +'<g class="pet-eyes eyes-alert"><circle class="pet-eye" cx="12.1" cy="15.3" r="2.05"/><circle class="pet-eye" cx="19.9" cy="15.3" r="2.05"/><circle class="pet-glint" cx="12.7" cy="14.5" r=".7"/><circle class="pet-glint" cx="20.5" cy="14.5" r=".7"/><path class="pet-brow" d="M9.8 12.2 13.7 13.1M22.2 12.2 18.3 13.1"/></g>'
+  +'<g class="pet-eyes eyes-warn"><circle class="pet-eye" cx="12.1" cy="15.3" r="1.65"/><circle class="pet-eye" cx="19.9" cy="15.3" r="1.65"/><circle class="pet-glint" cx="12.6" cy="14.7" r=".55"/><circle class="pet-glint" cx="20.4" cy="14.7" r=".55"/><path class="pet-brow" d="M10.2 12.6h3.6M18.4 12.1l3.6.9"/></g>'
+  +'<g class="pet-eyes eyes-chill"><path class="pet-arc" d="M10.1 15.6q2-1.7 4 0M17.9 15.6q2-1.7 4 0"/></g>'
+  +'<g class="pet-eyes eyes-happy"><path class="pet-arc" d="M10.1 15.8q2-2.2 4 0M17.9 15.8q2-2.2 4 0"/></g>'
+  +'<path class="pet-nose" d="M14.3 18.7q1.7-.9 3.4 0-1.7 1.9-3.4 0Z"/>'
+  +'<path class="pet-mouth" d="M13.6 21.3q1.2 1.1 2.4 0 1.2 1.1 2.4 0"/>'
+  +'</g>';
+ return s;
+}
+function initWangMascot(){
+ const btn=$('#wang-mascot');
+ if(!btn)return;
+ btn.replaceChildren(buildWangMascotSvg(),el('span','pet-badge',''));
+ btn.addEventListener('click',e=>{
+  e.stopPropagation();
+  petWangMascot();
+ });
+ const bub=$('#wang-bubble');
+ if(bub){
+  bub.addEventListener('pointerenter',()=>{wangBubbleHover=true;clearTimeout(wangBubbleTimer);});
+  bub.addEventListener('pointerleave',()=>{wangBubbleHover=false;scheduleWangBubbleHide(2200);});
+ }
+}
+function computeWangMood(data){
+ if(!data)return {mood:'chill',tag:'待命',quips:['汪～正在唤醒采集器'],detail:'稍等片刻即可同步本机用量、额度与服务器状态。',action:null};
+ const liveAgents=getLiveAgents(data.tokens);
+ const servers=data.ssh||[];
+ const checkOnline=s=>typeof isServerOnline==='function'?isServerOnline(s):isServerOk(s);
+ const offlineSsh=servers.filter(s=>!checkOnline(s)&&!isServerWarn(s)&&s.health!=='unknown');
+ const warnSsh=servers.filter(s=>isServerWarn(s)||Boolean(s.login_warning));
+ const mineSsh=servers.filter(s=>checkOnline(s)&&(s.occupancy?.status==='mine'||s.occupancy?.status==='mixed'));
+ const otherSsh=servers.filter(s=>checkOnline(s)&&(s.occupancy?.status==='other'||s.occupancy?.status==='busy'));
+ const idleSsh=servers.filter(s=>checkOnline(s)&&s.occupancy?.status==='idle')
+  .sort((a,b)=>((Number.isFinite(b.available_gb)?b.available_gb:-1)-(Number.isFinite(a.available_gb)?a.available_gb:-1)));
+
+ const qShort={codex:'Codex',opencode:'OpenCode Go',antigravity:'反重力'};
+ const allMeters=[];
+ for(const [k,q]of Object.entries(data.quotas||{})){
+  for(const m of q?.meters||[]){
+   if(Number.isFinite(m.remaining))allMeters.push({k,label:qShort[k]||k,m});
+  }
+ }
+ allMeters.sort((a,b)=>(Number(Boolean(b.m.limited))-Number(Boolean(a.m.limited)))||(a.m.remaining-b.m.remaining));
+ const worst=allMeters[0]||null;
+ const healthBad=(data.sources_health||[]).filter(h=>h.state==='error'||h.state==='warn'||h.state==='stale');
+ const balUnavailable=data.balance?.available===false;
+ const tokText=data.tokens?.total!=null?`今日已用 ${formatCnTokens(data.tokens.total)} tokens`:'今日用量读取中';
+
+ // Priority 1: Alert (quota <20% / limited, offline SSH, or DeepSeek unavailable)
+ if((worst&&(worst.m.limited||worst.m.remaining<20))||offlineSsh.length||balUnavailable){
+  const reasons=[];
+  let action=null;
+  if(worst&&(worst.m.limited||worst.m.remaining<20)){
+   reasons.push(`${worst.label} ${shortQuotaLabel(worst.m.label)} ${worst.m.limited?'已受限':`仅剩 ${Math.round(worst.m.remaining)}%`}`);
+   action={label:'定位低额度窗口',run:()=>jumpToKpi('quotas')};
+  }
+  if(offlineSsh.length){
+   reasons.push(`${offlineSsh[0].name} 连接中断`);
+   if(!action)action={label:'定位离线服务器',run:()=>jumpToKpi('ssh')};
+  }
+  if(balUnavailable){
+   reasons.push('DeepSeek 余额不可调用');
+   if(!action)action={label:'查看 DeepSeek',run:()=>jumpToKpi('deepseek')};
+  }
+  return {
+   mood:'alert',
+   tag:'警觉',
+   quips:['汪！有情况要处理','汪汪！竖起耳朵提醒你','警报汪！快瞄一眼这里'],
+   detail:`${reasons.join(' · ')}。${tokText}。`,
+   action
+  };
+ }
+
+ // Priority 2: Working (live local Agents or own SSH simulation running)
+ if(liveAgents.length||mineSsh.length){
+  const parts=[];
+  if(liveAgents.length)parts.push(`${liveAgents.slice(0,2).map(a=>a.name).join(' + ')} 活跃写入中`);
+  if(mineSsh.length)parts.push(`${mineSsh[0].name} 正在跑你的任务`);
+  parts.push(tokText);
+  if(worst)parts.push(`最低额度 ${worst.label} ${Math.round(worst.m.remaining)}%`);
+  return {
+   mood:'working',
+   tag:'活跃',
+   quips:['汪！算力全开狂飙中','干活汪！陪你一起盯进度','火力全开汪，记得补水'],
+   detail:parts.join(' · '),
+   action:{label:'看近 7 天明细',run:()=>showHistory()}
+  };
+ }
+
+ // Priority 3: Warn (source error/stale, quota 20-49%, SSH warning/other busy)
+ if(healthBad.length||(worst&&worst.m.remaining<50)||warnSsh.length||otherSsh.length){
+  const parts=[];
+  let action=null;
+  if(healthBad.length){
+   parts.push(`${healthBad[0].label}${healthBad[0].state==='stale'?'数据已过期':'读取异常'}`);
+   action={label:'查看刷新状态',run:()=>$('#status').click()};
+  }
+  if(worst&&worst.m.remaining<50){
+   parts.push(`${worst.label} 剩余 ${Math.round(worst.m.remaining)}%`);
+   if(!action)action={label:'查看额度详情',run:()=>jumpToKpi('quotas')};
+  }
+  if(warnSsh.length){
+   parts.push(`${warnSsh[0].name} 状态异常`);
+   if(!action)action={label:'定位服务器',run:()=>jumpToKpi('ssh')};
+  }else if(otherSsh.length&&idleSsh.length){
+   parts.push(`${otherSsh[0].name} 忙碌，但 ${idleSsh[0].name} 空闲`);
+   if(!action&&idleSsh[0].connect_cmd)action={label:`复制 ${idleSsh[0].name} SSH`,run:()=>copyText(idleSsh[0].connect_cmd,'已复制：'+idleSsh[0].connect_cmd)};
+  }else if(otherSsh.length){
+   parts.push(`${otherSsh[0].name} 他人占用中`);
+  }
+  parts.push(tokText);
+  return {
+   mood:'warn',
+   tag:'留神',
+   quips:['汪～顺手留意一下','歪头观察汪，有条小提醒','汪～这几项可以顺眼看看'],
+   detail:parts.join(' · '),
+   action
+  };
+ }
+
+ // Priority 4: Chill (all healthy & idle!)
+ const chillParts=[tokText];
+ if(worst)chillParts.push(`最低额度 ${worst.label} ${Math.round(worst.m.remaining)}%`);
+ if(idleSsh.length){
+  const best=idleSsh[0];
+  chillParts.push(`${best.name} 空闲`+(Number.isFinite(best.available_gb)?`（可用 ${best.available_gb.toFixed(1)} GB）`:''));
+ }
+ const action=idleSsh[0]?.connect_cmd
+  ?{label:`复制 ${idleSsh[0].name} SSH`,run:()=>copyText(idleSsh[0].connect_cmd,'已复制：'+idleSsh[0].connect_cmd)}
+  :{label:'看近 7 天明细',run:()=>showHistory()};
+ return {
+  mood:'chill',
+  tag:'惬意',
+  quips:['汪～一切稳稳的，打个小盹','全线绿灯汪！随时可以开跑','今天状态很丝滑汪～'],
+  detail:chillParts.join(' · '),
+  action
+ };
+}
+function updateWangMascot(data){
+ const btn=$('#wang-mascot');
+ if(!btn)return;
+ const info=computeWangMood(data);
+ wangLastMood=info.mood;
+ if(!btn.classList.contains('is-petted')){
+  btn.dataset.mood=info.mood;
+ }
+ const badge=btn.querySelector('.pet-badge');
+ if(badge){
+  badge.textContent=info.mood==='alert'?'!':info.mood==='chill'?'z':'';
+ }
+ btn.title=`汪汪伙伴 · ${info.tag}（点击互动看速报）\n${info.detail}`;
+ btn.setAttribute('aria-label',`汪汪伙伴：${info.tag}，点击查看实时速报`);
+}
+function closeWangBubble(){
+ const bub=$('#wang-bubble');
+ if(!bub||bub.hidden)return;
+ clearTimeout(wangBubbleTimer);
+ bub.classList.remove('is-open');
+ $('#wang-mascot')?.setAttribute('aria-expanded','false');
+ setTimeout(()=>{if(!bub.classList.contains('is-open'))bub.hidden=true;},150);
+}
+function scheduleWangBubbleHide(ms=5600){
+ clearTimeout(wangBubbleTimer);
+ wangBubbleTimer=setTimeout(()=>{if(!wangBubbleHover)closeWangBubble();},ms);
+}
+function petWangMascot(){
+ const btn=$('#wang-mascot'),bub=$('#wang-bubble');
+ if(!btn||!bub)return;
+ const info=computeWangMood(state);
+ wangPetCount+=1;
+
+ clearTimeout(wangPetTimer);
+ btn.classList.remove('is-petted');
+ void btn.offsetWidth;
+ btn.classList.add('is-petted');
+ btn.dataset.mood='happy';
+ wangPetTimer=setTimeout(()=>{
+  btn.classList.remove('is-petted');
+  btn.dataset.mood=wangLastMood;
+ },1500);
+
+ const quips=info.quips||['汪！一切就绪'];
+ const headline=quips[(wangPetCount-1)%quips.length];
+ const head=el('div','wang-bub-head');
+ const pill=el('span','wang-bub-tag',info.tag);pill.dataset.mood=info.mood;
+ const closeX=el('button','wang-bub-x','×');closeX.type='button';closeX.setAttribute('aria-label','关闭速报');
+ closeX.onclick=e=>{e.stopPropagation();closeWangBubble();};
+ head.append(pill,el('strong','wang-bub-title',headline),closeX);
+ const bodyP=el('p','wang-bub-text',info.detail);
+ bub.replaceChildren(head,bodyP);
+ if(info.action){
+  const actRow=el('div','wang-bub-actions');
+  const actBtn=el('button','mini-btn primary',info.action.label);actBtn.type='button';
+  actBtn.onclick=e=>{e.stopPropagation();closeWangBubble();info.action.run();};
+  actRow.append(actBtn);
+  bub.append(actRow);
+ }
+ const rect=btn.getBoundingClientRect();
+ const maxW=Math.min(284,Math.max(210,innerWidth-24));
+ bub.style.width=maxW+'px';
+ const left=Math.max(10,Math.min(innerWidth-maxW-10,rect.left-2));
+ const top=Math.min(innerHeight-110,rect.bottom+8);
+ bub.style.left=left.toFixed(0)+'px';
+ bub.style.top=top.toFixed(0)+'px';
+ bub.style.setProperty('--tail-x',Math.max(14,Math.min(maxW-20,(rect.left+rect.width/2)-left)).toFixed(0)+'px');
+ bub.hidden=false;
+ btn.setAttribute('aria-expanded','true');
+ requestAnimationFrame(()=>bub.classList.add('is-open'));
+ scheduleWangBubbleHide(5600);
+}
 for(const name of ['cleanup','refresh','settings','close'])$('#'+name).append(svg(name));
 $('#shade-toggle')?.replaceChildren(svg('up'));
+initWangMascot();
 
 function formatRelAge(ts){
  if(!Number.isFinite(ts)||ts<=0)return '';
@@ -334,6 +559,7 @@ function refreshFreshnessNodes(){
   const liveNow=getLiveAgents(state?.tokens);
   sections.tokens.section.dataset.live=String(liveNow.length>0);
  }
+ if(state)updateWangMascot(state);
 }
 function flashTarget(node){
  if(!node)return;
@@ -646,6 +872,7 @@ function render(data){
 
  // P1-1: Float shaded strip with 2 user-pinned high-contrast clickable chips
  renderShadeStrip(data,{worst,failedProviders,dsBal,dsErr,dsStale});
+ updateWangMascot(data);
  if(isChanged('tokens',data.tokens)){
   renderTokens(data.tokens);
   if($('#modal').open&&modalKind==='history'&&data.tokens.days?.length)refreshHistory();
@@ -3092,10 +3319,14 @@ function nativeGesture(e,edge=null){
 }
 $('#drag').addEventListener('mousedown',e=>{if(e.button===0&&!e.target.closest('button')){if(windowMode==='float'&&e.detail>=2)return;e.preventDefault();nativeGesture(e);}});
 for(const edge of document.querySelectorAll('.edge'))edge.addEventListener('mousedown',e=>{if(e.button===0){e.preventDefault();nativeGesture(e,edge.dataset.edge);}});
-document.addEventListener('mousedown',e=>{if(!$('#picker').hidden&&!e.target.closest('#picker')&&e.target!==pickerButton)closePicker(false);});
+document.addEventListener('mousedown',e=>{
+ if(!$('#picker').hidden&&!e.target.closest('#picker')&&e.target!==pickerButton)closePicker(false);
+ if(!$('#wang-bubble')?.hidden&&!e.target.closest('#wang-bubble')&&!e.target.closest('#wang-mascot'))closeWangBubble();
+});
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape'){
-  if(!$('#picker').hidden){closePicker();e.preventDefault();}
+  if(!$('#wang-bubble')?.hidden){closeWangBubble();e.preventDefault();}
+  else if(!$('#picker').hidden){closePicker();e.preventDefault();}
   else if($('#modal').open){$('#modal').close();e.preventDefault();}
   else if(windowMode==='popover'){call('hide');e.preventDefault();}
   return;
@@ -3285,5 +3516,6 @@ window.workbench={get ready(){return ready;},get tokensReady(){return ready&&sta
   font:Boolean(getComputedStyle(document.body).fontFamily),horizontal_overflow:document.documentElement.scrollWidth>innerWidth,
   hm_roving_tab_stops:document.querySelectorAll('.hm-grid button.hm-cell[tabindex="0"]').length,
   shade_chip_count:document.querySelectorAll('#shade-strip .shade-chip').length,
+  wang_mascot:Boolean($('#wang-mascot svg.wang-svg')),
   liquid_filters:document.querySelectorAll('#lg-defs filter').length,theme:prefs.theme,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio},errors:Object.keys(state?.errors||{})};
 }};
