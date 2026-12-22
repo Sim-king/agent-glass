@@ -92,6 +92,27 @@ class ModelUsageTests(unittest.TestCase):
             self.assertEqual(sum(daily.values()),70);self.assertEqual(sum(models.values()),70)
             self.assertEqual(models[(datetime.now().date(),'ZCode 未标明模型','ZCode')],40)
 
+    def test_zcode_filters_session_title_and_keeps_only_small_remainder_unattributed(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'z.db';c=sqlite3.connect(p)
+            c.execute('create table turn_usage(session_id,turn_id,started_at,completed_at,computed_total_tokens)')
+            c.execute('create table model_usage(session_id,turn_id,model_id,computed_total_tokens,query_source)')
+            now=int(datetime.now().timestamp()*1000)
+            # Turn 1: main_turn matches turn_usage exactly, session_title is extra side-channel call
+            # Turn 2: main_turn covers 99% of turn_usage -> attribute 990 to model-a, only 10 to unknown
+            c.executemany('insert into turn_usage values(?,?,?,?,?)',[('s','t1',now,now,1000),('s','t2',now,now,1000)])
+            c.executemany('insert into model_usage values(?,?,?,?,?)',[
+                ('s','t1','deepseek-v4.1-flash',1000,'main_turn'),
+                ('s','t1','deepseek-v4.1-flash',320,'session_title'),
+                ('s','t2','deepseek-v4.1-flash',990,'main_turn'),
+            ])
+            c.commit();c.close();models=Counter();daily=_zcode_events(p,datetime.now().date(),models)
+            today=datetime.now().date()
+            self.assertEqual(daily[today],2000)
+            self.assertEqual(sum(models.values()),2000)
+            self.assertEqual(models[(today,'deepseek-v4.1-flash','ZCode')],1990)
+            self.assertEqual(models[(today,'ZCode 未标明模型','ZCode')],10)
+
     def test_harness_model_context_and_sample_replacement(self):
         stamp=int(datetime.now().timestamp()*1000)
         events=[{'type':'session','version':4}, {'type':'request/context','data':{'model':'model-h'}},

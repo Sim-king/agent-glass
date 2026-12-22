@@ -310,31 +310,46 @@ def _zcode_events(path: Path, first_day: date, models=None) -> Counter[date]:
         has_ids={'session_id','turn_id'}.issubset(fields)
         model_fields = {row[1] for row in connection.execute('PRAGMA table_info(model_usage)')} if 'model_usage' in tables else set()
         can_attribute=has_ids and {'session_id','turn_id','model_id','computed_total_tokens'}.issubset(model_fields)
+        has_qsource='query_source' in model_fields
         sql = (
             "SELECT COALESCE(completed_at, started_at), computed_total_tokens" + (", session_id, turn_id " if has_ids else " ") +
             "FROM turn_usage WHERE COALESCE(completed_at, started_at) >= ?"
         )
-        by_turn: dict[tuple[object, object], list[tuple[object, object]]] = {}
+        by_turn: dict[tuple[object, object], list[tuple[object, object, object]]] = {}
         if models is not None and can_attribute:
             # Batch-load matching model_usage rows in one query instead of N+1 per-turn queries.
+            qsel = ", m.query_source" if has_qsource else ", NULL"
             join_sql = (
-                "SELECT m.session_id, m.turn_id, m.model_id, m.computed_total_tokens "
+                f"SELECT m.session_id, m.turn_id, m.model_id, m.computed_total_tokens{qsel} "
                 "FROM model_usage m INNER JOIN turn_usage t "
                 "ON m.session_id = t.session_id AND m.turn_id = t.turn_id "
                 "WHERE COALESCE(t.completed_at, t.started_at) >= ?"
             )
-            for sid, tid, mid, mtok in connection.execute(join_sql, (cutoff,)):
-                by_turn.setdefault((sid, tid), []).append((mid, mtok))
+            for sid, tid, mid, mtok, qsrc in connection.execute(join_sql, (cutoff,)):
+                by_turn.setdefault((sid, tid), []).append((mid, mtok, qsrc))
         for row in connection.execute(sql, (cutoff,)):
             stamp,computed=row[:2]
             amount = _nonnegative_int(computed)
             if amount:
                 day=datetime.fromtimestamp(stamp / 1000).date();counts[day] += amount
                 if models is not None:
-                    detail=by_turn.get((row[2],row[3]),[]) if can_attribute else []
-                    if detail and all(isinstance(name,str) and name.strip() for name,value in detail) and sum(_nonnegative_int(value) for name,value in detail)==amount:
-                        for name,value in detail:models[(day,name.strip()[:120],'ZCode')]+=_nonnegative_int(value)
-                    else:models[(day,'ZCode 未标明模型','ZCode')]+=amount
+                    raw_detail=by_turn.get((row[2],row[3]),[]) if can_attribute else []
+                    main_detail=[(n,v) for n,v,q in raw_detail if q=='main_turn'] if has_qsource else []
+                    all_detail=[(n,v) for n,v,_ in raw_detail]
+                    candidates=[c for c in (main_detail, all_detail) if c and all(isinstance(n,str) and n.strip() for n,_ in c)]
+                    exact=next((c for c in candidates if sum(_nonnegative_int(v) for _,v in c)==amount), None)
+                    if exact is not None:
+                        for name,value in exact:models[(day,name.strip()[:120],'ZCode')]+=_nonnegative_int(value)
+                    else:
+                        # If primary model_usage rows cover >=95% of turn_usage (e.g. minor rounding/sub-call
+                        # gap in long turns), attribute the verified rows and keep only the small remainder unattributed.
+                        best=candidates[0] if candidates else []
+                        best_sum=sum(_nonnegative_int(v) for _,v in best)
+                        if best and 0 < best_sum < amount and best_sum * 100 >= amount * 95:
+                            for name,value in best:models[(day,name.strip()[:120],'ZCode')]+=_nonnegative_int(value)
+                            models[(day,'ZCode 未标明模型','ZCode')]+=amount - best_sum
+                        else:
+                            models[(day,'ZCode 未标明模型','ZCode')]+=amount
     finally:
         connection.close()
     return counts
