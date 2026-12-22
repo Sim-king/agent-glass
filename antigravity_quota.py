@@ -77,8 +77,7 @@ def _strip_ansi(raw: str) -> str:
     text = re.sub(r"\x1b\[\d+;\d+H", "\n", raw)
     text = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", " ", text)
     text = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", " ", text)
-    text = re.sub(r"\x1b[@-Z\\-_]", " ", text)
-    return text
+    return re.sub(r"\x1b[@-Z\\-_]", " ", text)
 
 
 def _parse_refresh_delta(line: str) -> timedelta | None:

@@ -34,7 +34,6 @@ import json
 import math
 import os
 import re
-import shutil
 import socket
 import struct
 import subprocess
@@ -57,6 +56,7 @@ def application_directory() -> Path:
 
 
 APP_DIR = application_directory()
+_READ_ONLY = False
 CONFIG_PATH = APP_DIR / "config.json"
 LOG_PATH = APP_DIR / "ssh-status.log"
 STATE_PATH = APP_DIR / "state.json"
@@ -154,6 +154,8 @@ def _clock() -> str:
 
 
 def log(message: str) -> None:
+    if _READ_ONLY:
+        return
     line = f"[{_now()}] {message}"
     with _LOG_LOCK:
         try:
@@ -257,7 +259,7 @@ def metrics_expired(data: dict | None, cfg: dict, now: float | None = None) -> b
     try:
         age = (time.time() if now is None else now) - float((data or {}).get('timestamp', 0))
         return not data or not data.get('ok') or not 0 <= age <= max(15, cfg['metrics_interval_seconds'] * 3)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return True
 
 
@@ -336,16 +338,18 @@ def acquire_instance(name: str):
     return handle
 
 
-def configure_runtime(config_path: str | None) -> None:
+def configure_runtime(config_path: str | None, *, read_only: bool = False) -> None:
     """按目录和配置隔离实例；--config 也传递给窗口和自启。"""
-    global CONFIG_PATH, STATE_PATH, WINDOW_STATE_PATH, LOG_PATH, INSTANCE_ID, ICON_DIR
+    global CONFIG_PATH, STATE_PATH, WINDOW_STATE_PATH, LOG_PATH, INSTANCE_ID, ICON_DIR, _READ_ONLY
+    _READ_ONLY = read_only
     global WINDOW_TITLE_SUFFIX, TRAY_MUTEX_NAME, WINDOW_MUTEX_NAME, COLLECTOR_MUTEX_NAME
     global REFRESH_EVENT_NAME, TRAY_CLASS_NAME, STARTUP_FILES
     CONFIG_PATH = Path(config_path).resolve() if config_path else APP_DIR / 'config.json'
     raw = os.path.normcase(str(APP_DIR)) + '|' + os.path.normcase(str(CONFIG_PATH))
     INSTANCE_ID = hashlib.sha256(raw.encode('utf-8')).hexdigest()[:12]
     runtime = APP_DIR if CONFIG_PATH == APP_DIR / 'config.json' else APP_DIR / 'runtime' / INSTANCE_ID
-    runtime.mkdir(parents=True, exist_ok=True)
+    if not read_only:
+        runtime.mkdir(parents=True, exist_ok=True)
     STATE_PATH = runtime / 'state.json'
     WINDOW_STATE_PATH = runtime / 'window.json'
     LOG_PATH = runtime / 'ssh-status.log'
@@ -417,8 +421,7 @@ def sanitize_workload_text(text: str) -> str:
     out = _URL_CRED_RE.sub(r"\1***:***@", str(text))
     out = _SECRET_FLAG_RE.sub(r"\1\2[REDACTED]", out)
     out = _SECRET_ASSIGN_RE.sub(r"\1=[REDACTED]", out)
-    out = _SECRET_PREFIX_RE.sub("[REDACTED]", out)
-    return out
+    return _SECRET_PREFIX_RE.sub("[REDACTED]", out)
 
 
 def sanitize_metrics(metrics: dict | None) -> dict | None:
@@ -426,6 +429,8 @@ def sanitize_metrics(metrics: dict | None) -> dict | None:
     if not isinstance(metrics, dict):
         return metrics
     workloads = metrics.get("workloads")
+    if isinstance(workloads, dict):
+        workloads = [workloads]
     if not isinstance(workloads, list):
         return metrics
     clean = dict(metrics)
@@ -434,6 +439,8 @@ def sanitize_metrics(metrics: dict | None) -> dict | None:
         if not isinstance(item, dict):
             continue
         entry = dict(item)
+        if "title" in entry:
+            entry["title"] = sanitize_workload_text(entry.get("title") or "")
         if "cmd" in entry:
             entry["cmd"] = sanitize_workload_text(entry.get("cmd") or "")
         if "parent_cmd" in entry:
@@ -645,6 +652,8 @@ def _extract_json(text: str):
 
 
 def valid_metrics(data: dict) -> bool:
+    if not isinstance(data, dict):
+        return False
     try:
         required = ('cpu_percent', 'mem_percent', 'mem_total_mb',
                     'mem_used_mb', 'mem_available_mb', 'cores')
@@ -790,6 +799,8 @@ def read_state() -> dict | None:
     if not data:
         return None
     try:
+        if isinstance(data['timestamp'], bool):
+            return None
         stamp = float(data['timestamp'])
         if not math.isfinite(stamp) or data.get('state') not in STATE_LABEL:
             return None
@@ -800,7 +811,7 @@ def read_state() -> dict | None:
         if data.get('metrics') is not None and not isinstance(data['metrics'], dict):
             data.pop('metrics')
         return data
-    except (ValueError, TypeError, KeyError):
+    except (ValueError, TypeError, KeyError, OverflowError):
         return None
 
 
@@ -918,7 +929,7 @@ def build_ico(path: Path, sizes=(16, 20, 24, 28, 32, 40, 48, 64), rgb=(0.5, 0.5,
     offset = 6 + 16 * count
     directory = struct.pack("<HHH", 0, 1, count)
     entries = b""
-    for size, data in zip(sizes, images):
+    for size, data in zip(sizes, images, strict=True):
         entries += struct.pack(
             "<BBBBHHII", size if size < 256 else 0, size if size < 256 else 0,
             0, 0, 1, 32, len(data), offset,
@@ -1923,9 +1934,6 @@ class StatusWindow:
         P = self.PAL
         pad = self.px(15)
         W = self.px(404)
-        card_pad = self.px(13)
-        inner = pad + card_pad
-        inner_w = W - pad * 2 - card_pad * 2
         y = self.px(13)
 
         # 标题 / 地址

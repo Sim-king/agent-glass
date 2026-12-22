@@ -435,7 +435,7 @@ def install(window,bridge,icon_path,start_hidden=False):
                     times=gesture['moves']
                     with path.open('a',encoding='utf-8') as output:
                         output.write(json.dumps({'elapsed':time.perf_counter()-started,
-                            'moves':len(times),'intervals_ms':[round((b-a)*1000,2) for a,b in zip(times,times[1:])],
+                            'moves':len(times),'intervals_ms':[round((b-a)*1000,2) for a,b in zip(times,times[1:],strict=False)],
                             'edge':edge,'moved':win32gui.GetWindowRect(hwnd)!=start_rect})+'\n')
                 moved=win32gui.GetWindowRect(hwnd)!=start_rect
                 if moved and edge is None:

@@ -81,7 +81,7 @@ def load_prefs():
             if 'shadePins' in clean:
                 pins=clean['shadePins']
                 valid_pins=('tokens','lowest','deepseek','ssh')
-                if not isinstance(pins,list) or len(pins)!=2 or len(set(pins))!=2 or any(p not in valid_pins for p in pins):
+                if not isinstance(pins,list) or len(pins)!=2 or any(p not in valid_pins for p in pins) or pins[0]==pins[1]:
                     clean.pop('shadePins',None)
             if clean.get('tokenView')=='day':clean['tokenView']='agent'
             if clean.get('tokenView') not in ('agent','model'):clean.pop('tokenView',None)
@@ -211,8 +211,10 @@ class Bridge:
             except OSError:pass
 
     def action(self,command,args=None):
-        args=args or {}
-        if not isinstance(args,dict):raise ValueError('无效参数')
+        if args is None:args={}
+        if not isinstance(command,str) or not isinstance(args,dict):raise ValueError('无效参数')
+        if self._preview and command in ('save_credentials','ssh_save','ssh_remove','ssh_check'):
+            raise ValueError('预览模式不修改正式配置或连接服务器')
         if command=='cleanup_status':
             if args:raise ValueError('清理不接受路径或其他参数')
             if self._preview:raise ValueError('预览模式不会清理文件')
@@ -261,7 +263,7 @@ class Bridge:
                 pending=self._cleanup_plan
                 token=args.get('token')
                 if (not pending or not isinstance(token,str) or
-                    not secrets.compare_digest(token,pending[0]) or time.monotonic()-pending[1]>300):
+                    not token.isascii() or not secrets.compare_digest(token,pending[0]) or time.monotonic()-pending[1]>300):
                     self._cleanup_plan=None
                     raise ValueError('扫描结果已失效，请重新扫描')
                 if command=='cleanup_page':
@@ -329,7 +331,7 @@ class Bridge:
             if 'shadePins' in updates:
                 pins=updates['shadePins']
                 valid_pins=('tokens','lowest','deepseek','ssh')
-                if not isinstance(pins,list) or len(pins)!=2 or len(set(pins))!=2 or any(p not in valid_pins for p in pins):
+                if not isinstance(pins,list) or len(pins)!=2 or any(p not in valid_pins for p in pins) or pins[0]==pins[1]:
                     raise ValueError('悬浮条固定指标需选择 2 项')
             if 'ackOfflineSsh' in updates:
                 ack=updates['ackOfflineSsh']
@@ -339,7 +341,9 @@ class Bridge:
             if 'tokenView' in updates and updates['tokenView'] not in ('agent','model'):raise ValueError('未知 Tokens 视图')
             if 'windowMode' in updates and updates['windowMode'] not in ('main','float'):raise ValueError('无效窗口模式')
             if 'popoverTab' in updates and updates['popoverTab'] not in ('agent','quotas','usage','ssh'):raise ValueError('未知页签')
-            for flag in ('mainLayoutInit','startMinimized','notifications'):
+            if 'server' in updates and updates['server'] is not None and not isinstance(updates['server'],str):
+                raise ValueError('无效服务器选择')
+            for flag in ('compact','mainLayoutInit','startMinimized','notifications'):
                 if flag in updates and type(updates[flag]) is not bool:raise ValueError('无效开关参数')
             if 'opacity' in updates and (type(updates['opacity']) is not int or not 0<=updates['opacity']<=100):
                 raise ValueError('无效不透明度')
@@ -371,7 +375,7 @@ class Bridge:
             return {'enabled':set_autostart(enabled)}
         if command=='open_url':
             url=args.get('url')
-            if url not in ALLOWED_URLS:raise ValueError('不允许打开此链接')
+            if not isinstance(url,str) or url not in ALLOWED_URLS:raise ValueError('不允许打开此链接')
             webbrowser.open(url)
             return True
         if command=='pick_ssh_key':
@@ -401,8 +405,6 @@ class Bridge:
             return True
         if command not in ('refresh','settings','ssh_edit','credentials_status','save_credentials','ssh_get','ssh_save','ssh_remove','ssh_check'):
             raise ValueError('未知操作')
-        if self._preview and command in ('save_credentials','ssh_save','ssh_remove'):
-            raise ValueError('预览模式不修改正式配置')
         if command=='refresh':
             if set(args)-{'source'}:raise ValueError('无效刷新参数')
             if 'source' in args and args['source'] is not None and args['source'] not in ('codex','opencode','deepseek','antigravity_quota','tokens'):
@@ -422,7 +424,9 @@ def main():
     from web_rpc import Backend
     preview='--preview' in sys.argv
     backend=Backend(preview)
-    if backend.existing:return
+    if backend.existing:
+        backend.close()
+        return
     import webview
     initial_mode='popover' if preview and '--popover' in sys.argv else ('float' if preview and '--float' in sys.argv else None)
     bridge=Bridge(backend,preview=preview,initial_mode=initial_mode)
@@ -457,6 +461,7 @@ def main():
     window.events.shown+=lambda:install(window,bridge,ROOT/'quota_glass.ico',start_hidden=start_hidden)
     def closing():
         if not bridge._quitting:bridge.set_visible(False);return False
+        return None
     window.events.closing+=closing
     def health():
         if '--web-health' not in sys.argv:return

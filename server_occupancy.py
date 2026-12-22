@@ -6,6 +6,7 @@ falls back cleanly to `未知` when ownership cannot be determined.
 """
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -251,6 +252,20 @@ def _workload_summary(item: dict[str, Any], owner: str, source: str = "") -> str
     return " · ".join(parts)
 
 
+def _valid_workload(item: Any) -> bool:
+    """A damaged sample cannot establish that the server is idle."""
+    if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
+        return False
+    try:
+        mem = float(item.get("mem_mb", 0))
+        count = float(item.get("count", 1))
+        return (math.isfinite(mem) and mem >= 0 and count.is_integer() and count >= 1
+                and type(item.get("count")) is not bool and type(item.get("mem_mb")) is not bool
+                and int(item.get("count", 1)) == count)
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def classify_occupancy(
     metrics: dict[str, Any] | None,
     *,
@@ -261,7 +276,12 @@ def classify_occupancy(
     if not metrics or not metrics.get("ok"):
         return {"status": "unknown", "label": "", "short": "", "summary": "", "detail": ""}
 
-    if metrics.get("workloads_ok") is False:
+    raw_workloads = metrics.get("workloads")
+    items = [raw_workloads] if isinstance(raw_workloads, dict) else raw_workloads
+    if items is None:
+        items = []
+    if (metrics.get("workloads_ok") is False or not isinstance(items, list)
+            or not all(_valid_workload(item) for item in items)):
         return {
             "status": "unknown",
             "label": "占用未知",
@@ -269,14 +289,6 @@ def classify_occupancy(
             "summary": "占用未知（进程列表读取失败，已保留 CPU 与内存）",
             "detail": "远端进程列表读取失败，无法判断是否空闲",
         }
-
-    raw_workloads = metrics.get("workloads")
-    if isinstance(raw_workloads, dict):
-        items = [raw_workloads]
-    elif isinstance(raw_workloads, list):
-        items = [w for w in raw_workloads if isinstance(w, dict)]
-    else:
-        items = []
 
     if cpu_percent is None:
         raw_cpu = metrics.get("cpu_percent")

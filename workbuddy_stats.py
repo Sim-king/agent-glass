@@ -62,7 +62,7 @@ class WorkBuddyReader:
                 active.add(path)
                 cached = self.cache.get(path)
                 if cached is None or cached[:2] != (stat.st_mtime_ns, stat.st_size):
-                    def parse_wb_line(raw_line):
+                    def parse_wb_line(raw_line, session_name=path.stem):
                         try:
                             record = json.loads(raw_line.decode('utf-8'))
                             if record.get('type') not in ('message', 'function_call'):
@@ -77,7 +77,7 @@ class WorkBuddyReader:
                             moment = (datetime.fromtimestamp(stamp / 1000).astimezone()
                                       if isinstance(stamp, (int, float)) else
                                       datetime.fromisoformat(stamp.replace('Z', '+00:00')).astimezone())
-                            session = record.get('sessionId') or path.stem
+                            session = record.get('sessionId') or session_name
                             request, step = data.get('conversationRequestId'), data.get('stepSeq')
                             if request and step is not None:
                                 key = (session, request, str(step))
@@ -86,11 +86,13 @@ class WorkBuddyReader:
                                 if not identifier:
                                     return None
                                 key = (session, identifier)
+                            if any(type(part) not in (str, int) for part in key):
+                                return None
                             model = data.get('model')
                             if not isinstance(model, str) or not model.strip():
                                 model = 'WorkBuddy 未标明模型'
                             return (key, moment.date(), amount, model.strip()[:120])
-                        except (ValueError, TypeError, AttributeError, OverflowError, OSError, UnicodeError):
+                        except (ValueError, TypeError, AttributeError, OverflowError, OSError, RecursionError):
                             return None
 
                     with path.open('rb') as stream:

@@ -16,7 +16,8 @@ from user_data import data_root
 
 HEATMAP_WEEKS = 26
 HEATMAP_DAYS = HEATMAP_WEEKS * 7
-CACHE_VERSION = 3
+CACHE_VERSION = 4
+FULL_RECHECK_DAYS = 7
 RETRY_MIN_SECONDS = 300
 RETRY_MAX_SECONDS = 3600
 
@@ -131,6 +132,7 @@ class HeatmapStore:
         self._loaded_from_disk = False
         self._pending: dict[str, str] = {}
         self._scanned_until = ''
+        self._last_full_scan = ''
         self._retry_at = 0.0
         self._failures = 0
         self._retry_reader = None
@@ -157,7 +159,7 @@ class HeatmapStore:
         if not isinstance(raw, dict):
             self._backup_corrupt_cache()
             return
-        if raw.get('version') not in (2, CACHE_VERSION):
+        if raw.get('version') not in (2, 3, CACHE_VERSION):
             return
         days = raw.get('days')
         if isinstance(days, dict):
@@ -171,10 +173,11 @@ class HeatmapStore:
                     continue
                 loaded[day_str] = _normalize_day_entry(item, day_str)
             self._days = loaded
-        # Use v2 counts as fallback only. Re-read all 26 weeks once for v3.
+        # Keep existing counts visible during the first full read with the new parser.
         if raw.get('version') == CACHE_VERSION:
             self._built_until = _iso_day(raw.get('built_until'))
             self._scanned_until = _iso_day(raw.get('scanned_until')) or self._built_until
+            self._last_full_scan = _iso_day(raw.get('last_full_scan'))
             pending = raw.get('pending')
             if isinstance(pending, dict):
                 self._pending = {k: _iso_day(v) for k, v in pending.items()
@@ -191,6 +194,7 @@ class HeatmapStore:
             'version': CACHE_VERSION,
             'built_until': self._built_until,
             'scanned_until': self._scanned_until,
+            'last_full_scan': self._last_full_scan,
             'pending': self._pending,
             'days': finalized,
         }
@@ -214,6 +218,7 @@ class HeatmapStore:
                 except PermissionError:
                     if attempt == 4:
                         raise
+                    time.sleep(0.02 * (attempt + 1))
         finally:
             if tmp and tmp.exists():
                 try:
@@ -243,7 +248,11 @@ class HeatmapStore:
         yesterday = (cur - timedelta(days=1)).isoformat()
         start = cur - timedelta(days=HEATMAP_DAYS - 1)
         with self._lock:
-            if self._scanned_until and self._scanned_until < cur.isoformat():
+            # Late archives and revised SQLite rows can alter already-finalized days.
+            # Recheck history weekly, independently of the fast seven-day reader.
+            recent_full = (self._last_full_scan and
+                           0 <= (cur - date.fromisoformat(self._last_full_scan)).days < FULL_RECHECK_DAYS)
+            if recent_full and self._scanned_until and self._scanned_until < cur.isoformat():
                 delta_start = max(start, date.fromisoformat(self._scanned_until)) - timedelta(days=1)
                 earliest = min([delta_start] + [date.fromisoformat(v) for v in self._pending.values()])
                 start = max(start, earliest)
@@ -274,6 +283,8 @@ class HeatmapStore:
                 k: min(self._pending.get(k, start.isoformat()), start.isoformat())
                 for k in sorted(affected)
             }
+            if start == cur - timedelta(days=HEATMAP_DAYS - 1):
+                self._last_full_scan = cur.isoformat()
             self._scanned_until = yesterday
             if self._pending:
                 self._delay_retry()

@@ -1,4 +1,4 @@
-import proxy_test_guard
+import proxy_test_guard  # noqa: F401
 import os
 from pathlib import Path
 import stat

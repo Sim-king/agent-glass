@@ -9,6 +9,7 @@ from collections import Counter
 from datetime import datetime
 import math
 import os
+import re
 from pathlib import Path
 import threading
 import time
@@ -25,6 +26,7 @@ from ui_theme import STATUS_COLORS, quota_health
 from user_data import prepare_ssh_data
 
 FOREGROUND_REFRESH_S = 30.0
+CODEX_AUTH_RETRY_S = 300.0
 BACKGROUND_REFRESH_S = 300.0
 ANTIGRAVITY_FOREGROUND_S = 300.0
 ANTIGRAVITY_BACKGROUND_S = 900.0
@@ -95,11 +97,13 @@ def _safe_ssh_connect_cmd(cfg: dict[str, Any], host: Any, port: Any) -> str:
     """Return a display-only `ssh ...` command without private key paths or secrets."""
     alias = str(cfg.get('ssh_alias') or '').strip()
     if alias:
-        return f'ssh {alias}'
+        return f'ssh {alias}' if re.fullmatch(r'[\w.][\w.-]*', alias) else ''
     host_str = str(host or '').strip()
-    if not host_str:
+    if not re.fullmatch(r'[\w.:][\w.:-]*', host_str):
         return ''
     user = str(cfg.get('user') or '').strip()
+    if user and not re.fullmatch(r'[\w.][\w.-]*', user):
+        return ''
     target = f'{user}@{host_str}' if user else host_str
     try:
         port_num = int(port) if _finite_number(port) else int(str(port).strip() or 22)
@@ -140,7 +144,8 @@ def _ssh_health(state_text: str) -> str:
 
 def _format_ssh_row(profile: Any) -> dict[str, Any]:
     cfg, source = profile.cfg, profile.api
-    result = source.read_state()
+    configured = getattr(profile, 'configured', True) is not False
+    result = source.read_state() if configured else None
     if not source.cache_matches(result, cfg):
         result = None
     r = result or {}
@@ -154,9 +159,11 @@ def _format_ssh_row(profile: Any) -> dict[str, Any]:
         'ms': round(login_ms, 1) if login_ms is not None else None,
         'time': str(r.get('login_time') or '')[:32],
     }
-    expired = bool(result and time.time() - r['timestamp'] > cfg['interval_seconds'] + cfg['ssh_timeout_seconds'] + 5)
+    last_sample = r.get('timestamp')
+    expired = bool(result and (not _finite_number(last_sample) or
+                               not -5 <= time.time() - last_sample <= cfg['interval_seconds'] + cfg['ssh_timeout_seconds'] + 5))
     persistent = r.get('history_metric') == 'session_response'
-    good = bool(r.get('ssh_ok') if persistent else r.get('state') == 'ok') and not expired
+    good = bool(r.get('ssh_ok') is True if persistent else r.get('state') == 'ok') and not expired
     warning = good and persistent and r.get('login_ok') is False
     title = (
         '会话正常 · 登录异常'
@@ -170,16 +177,18 @@ def _format_ssh_row(profile: Any) -> dict[str, Any]:
     metrics = r.get('metrics')
     valid = (
         bool(good and cfg['metrics_enabled'] and source.valid_metrics(metrics) and not source.metrics_expired(metrics, cfg))
-        if metrics
+        if isinstance(metrics, dict) and metrics
         else False
     )
     response = r.get('session_response_ms') if persistent else r.get('ssh_ms')
     kind = '会话' if persistent else '登录'
+    response = response if _finite_number(response) and response >= 0 else None
+    tcp_ms = r.get('tcp_ms')
     tcp = (
         'TCP 代理'
         if r.get('tcp_skipped')
-        else f"TCP {r.get('tcp_ms', 0):g} ms"
-        if good and r.get('tcp_ok')
+        else f"TCP {tcp_ms:g} ms"
+        if good and r.get('tcp_ok') and _finite_number(tcp_ms) and tcp_ms >= 0
         else 'TCP —'
     )
     latency = f'{tcp} · {kind} {response:g} ms' if good and response is not None else f'{tcp} · {kind} —'
@@ -200,15 +209,20 @@ def _format_ssh_row(profile: Any) -> dict[str, Any]:
             else '数据过期 / 等待采样'
         )
     topology = f" · {source.cpu_topology_text(metrics)}" if valid else ''
-    host = r.get('tcp_host') or cfg.get('host')
-    port = r.get('tcp_port') or cfg['port']
+    host = r.get('tcp_host')
+    if not isinstance(host, str) or not host:
+        host = cfg.get('host')
+    port = r.get('tcp_port')
+    if type(port) is not int or not 1 <= port <= 65535:
+        port = cfg['port']
     if host:
         host_fmt = f'[{host}]' if ':' in host and not host.startswith('[') else host
         endpoint = f'{host_fmt}:{port}'
     else:
         endpoint = source.target_text(cfg)
     target = endpoint + topology
-    connect_cmd = _safe_ssh_connect_cmd(cfg, host, port)
+    # The clipboard command always follows the saved target, never cached remote text.
+    connect_cmd = _safe_ssh_connect_cmd(cfg, cfg.get('host'), cfg['port'])
     stamp = str(r.get('time', ''))[-8:] or '—'
     updated = f'更新 {stamp}'
     occupancy = classify_occupancy(
@@ -219,14 +233,14 @@ def _format_ssh_row(profile: Any) -> dict[str, Any]:
     return {
         'id': profile.id,
         'name': cfg['display_name'],
-        'state': title,
+        'state': title if configured else '待配置',
         'latency': latency,
         'cpu': cpu,
         'memory': memory,
         'available': available,
         'available_gb': available_gb,
-        'target': target,
-        'connect_cmd': connect_cmd,
+        'target': target if configured else '请编辑服务器连接',
+        'connect_cmd': connect_cmd if configured else '',
         'updated': updated,
         'updated_ts': float(r['timestamp']) if _finite_number(r.get('timestamp')) else None,
         'health': _ssh_health(title),
@@ -546,13 +560,16 @@ class HeadlessService:
         self._quitting = False
         self._background_polling = False
         self._notifications_enabled = True
-        self._refreshing = False
         self._last_refresh: datetime | None = None
         self._attempted_sources: set[str] = set()
         self._last_success_times: dict[str, datetime] = {}
         self.results: dict[str, Any] = {'codex': None, 'opencode': None, 'deepseek': None, 'tokens': None, 'antigravity_quota': None, 'heatmap': None}
         self.errors: dict[str, str] = {'codex': '', 'opencode': '', 'deepseek': '', 'tokens': '', 'antigravity_quota': '', 'heatmap': ''}
         self._antigravity_last_attempt = 0.0
+        self._codex_retry_at = 0.0
+        self._pending_key_refresh: set[str] = set()
+        self._codex_stamp = None
+        self._track_codex_login = readers is None and not self._preview
         self._low_quota_notified: set[tuple[str, str, str]] = set()
         self._low_quota_active: set[tuple[str, str]] = set()
         self.token_reader = token_reader or TokenStatsReader()
@@ -576,14 +593,15 @@ class HeadlessService:
                 'deepseek': monitor.read_deepseek_balance,
                 'tokens': self.token_reader.read,
                 'antigravity_quota': read_antigravity_quota,
-                'heatmap': self._heatmap_store.read,
             }
+            if self._heatmap_store is not None:
+                self._readers['heatmap'] = self._heatmap_store.read
         self._refresh_tasks = RefreshTasks(self._on_result, self._on_source_done)
         self._stop = threading.Event()
         self._cadence_changed = threading.Event()
         self._profiles = None
         self._ssh_api = None
-        self._init_ssh(ssh_directory, start_collectors)
+        self._init_ssh(ssh_directory, start_collectors and not self._preview)
         self._scheduler: threading.Thread | None = None
         if start_collectors:
             self._scheduler = threading.Thread(target=self._schedule_loop, name='headless-scheduler', daemon=True)
@@ -598,11 +616,19 @@ class HeadlessService:
         from server_profiles import ServerProfiles
 
         api.APP_DIR = Path(ssh_directory)
-        api.configure_runtime(str(api.APP_DIR / 'config.json'))
-        cfg = api.load_config()
+        api.configure_runtime(str(api.APP_DIR / 'config.json'), read_only=self._preview)
+        raw = api.read_json(api.CONFIG_PATH)
+        try:
+            cfg = api.normalize_config(raw or {}, strict=True)
+        except ValueError:
+            raw = None
+            cfg = api.normalize_config({})
+            api.log('主服务器配置无效，暂停连接直到重新保存')
+        configured = bool(raw and (cfg['ssh_alias'] or (raw.get('host') and raw.get('user'))))
         primary = Collector(api, cfg)
         self._profiles = ServerProfiles(api, cfg, primary, start_collectors=start_collectors)
-        if start_collectors:
+        self._profiles.profiles[0].configured = configured
+        if start_collectors and configured:
             primary.start_workers()
         self._ssh_api = api
 
@@ -649,6 +675,8 @@ class HeadlessService:
         current_keys: set[tuple[str, str, str]] = set()
         current_labels: set[tuple[str, str]] = set()
         with self._lock:
+            if source in self._pending_key_refresh:
+                return
             meters = getattr(data, 'meters', ())
             for meter in meters:
                 reset_key = meter.resets_at.isoformat() if meter.resets_at else 'none'
@@ -712,34 +740,54 @@ class HeadlessService:
             return
         now = time.monotonic()
         with self._lock:
-            if sources is not None:
-                readers = {k: v for k, v in self._readers.items() if k in sources}
-                if not readers:
-                    return
-                self._refreshing = True
-                if 'antigravity_quota' in readers:
+            readers = {k: v for k, v in self._readers.items() if sources is None or k in sources}
+            if 'codex' in readers and 'codex' not in self._refresh_tasks.active:
+                if self._track_codex_login:
+                    stamp = monitor.codex_login_stamp()
+                    if stamp != self._codex_stamp:
+                        self._codex_stamp = stamp
+                        self._clear_quota('codex')
+                        self.errors['codex'] = ''
+                        self._codex_retry_at = 0.0
+                if not force and now < self._codex_retry_at:
+                    readers.pop('codex')
+            if 'antigravity_quota' in readers:
+                min_gap = ANTIGRAVITY_BACKGROUND_S if self._background_polling else ANTIGRAVITY_FOREGROUND_S
+                if not force and self._antigravity_last_attempt > 0 and now - self._antigravity_last_attempt < min_gap:
+                    readers.pop('antigravity_quota')
+                else:
                     self._antigravity_last_attempt = now
-            else:
-                self._refreshing = True
-                readers = dict(self._readers)
-                if 'antigravity_quota' in readers and not force:
-                    min_gap = ANTIGRAVITY_BACKGROUND_S if self._background_polling else ANTIGRAVITY_FOREGROUND_S
-                    if self._antigravity_last_attempt > 0 and (now - self._antigravity_last_attempt) < min_gap:
-                        readers.pop('antigravity_quota', None)
-                if 'antigravity_quota' in readers:
-                    self._antigravity_last_attempt = now
-                if 'heatmap' in readers and self._heatmap_store is not None and not self._heatmap_store.due(force=force):
-                    readers.pop('heatmap', None)
-        self._refresh_tasks.request(readers)
+            if 'heatmap' in readers and self._heatmap_store is not None and not self._heatmap_store.due(force=force):
+                readers.pop('heatmap')
+            self._refresh_tasks.request(readers)
         if sources is None and not self._preview and self._profiles:
             for profile in list(self._profiles.profiles):
                 profile.backend.request_check()
+
+    def _clear_quota(self, source: str) -> None:
+        """Called under the service lock when a prior identity is no longer valid."""
+        self.results[source] = None
+        self._last_success_times.pop(source, None)
+        self._low_quota_active = {key for key in self._low_quota_active if key[0] != source}
+        self._low_quota_notified = {key for key in self._low_quota_notified if key[0] != source}
 
     def _on_result(self, source: str, data: Any, error: str) -> None:
         if self._quitting:
             return
         with self._lock:
+            if source in self._pending_key_refresh:
+                return
             self._attempted_sources.add(source)
+            if source == 'codex':
+                # The account manager may replace auth.json while the CLI is running.
+                # Never associate a late response or an alert with a different login.
+                if self._track_codex_login and self._codex_stamp != monitor.codex_login_stamp():
+                    data, error = None, monitor.CODEX_SWITCHED
+                if error in (monitor.CODEX_LOGIN_REQUIRED, monitor.CODEX_SWITCHED):
+                    self._clear_quota(source)
+                self._codex_retry_at = (
+                    time.monotonic() + CODEX_AUTH_RETRY_S if error == monitor.CODEX_LOGIN_REQUIRED else 0.0
+                )
             if data is not None:
                 self._last_success_times[source] = getattr(data, 'checked_at', None) or datetime.now().astimezone()
             self.errors[source] = error
@@ -749,13 +797,14 @@ class HeadlessService:
             self.results[source] = data
         self._check_low_quota_alerts(source, data)
 
-    def _on_source_done(self, _source: str) -> None:
+    def _on_source_done(self, source: str) -> None:
         if self._quitting:
             return
-        active = self._refresh_tasks.active
         with self._lock:
-            self._refreshing = bool(active)
-            if not active:
+            if source in self._pending_key_refresh:
+                self._pending_key_refresh.remove(source)
+                self.refresh(sources={source})
+            if not self._refresh_tasks.active:
                 self._last_refresh = datetime.now()
 
     def _stale_threshold(self, source: str) -> float:
@@ -852,8 +901,8 @@ class HeadlessService:
             errors = dict(self.errors)
             attempted = set(self._attempted_sources)
             last_times = dict(self._last_success_times)
-            refreshing = self._refreshing
-            active_tasks = set(self._refresh_tasks.active)
+            active_tasks = self._refresh_tasks.active
+            refreshing = bool(active_tasks)
 
         tokens = results.get('tokens')
         token_issues = _collect_token_source_issues(tokens)
@@ -964,6 +1013,7 @@ class HeadlessService:
                 if data
                 else [],
                 'error': err,
+                'login_required': src_key == 'codex' and err == monitor.CODEX_LOGIN_REQUIRED,
                 'updated': data.checked_at.astimezone().strftime('%H:%M:%S') if data else '',
                 'updated_ts': data.checked_at.timestamp() if data else None,
             }
@@ -1038,7 +1088,7 @@ class HeadlessService:
                 online = row['online']
                 healthy += int(online)
                 login_warnings += int(row['login_warning'])
-                unknown += int(any(w in st for w in ('检测', '过期', '未知')))
+                unknown += int(any(w in st for w in ('检测', '过期', '未知', '待配置')))
                 occ_short = (row.get('occupancy') or {}).get('short') or ''
                 occ_part = f' · {occ_short}' if online and occ_short else ''
                 ssh_lines.append(f"{row['name']} · {st}{occ_part} · {row['cpu']} / {row['memory']}")
@@ -1123,6 +1173,8 @@ class HeadlessService:
             self.refresh(force=True)
             return {'accepted': True}
         if command == 'ssh_check':
+            if self._preview:
+                raise ValueError('预览模式不会连接服务器')
             if not self._profiles:
                 raise ValueError('SSH 管理不可用')
             if set(args) - {'id'}:
@@ -1135,6 +1187,8 @@ class HeadlessService:
             )
             if profile is None:
                 raise ValueError('服务器不存在')
+            if getattr(profile, 'configured', True) is False:
+                raise ValueError('请先编辑并保存服务器连接')
             profile.backend.request_check()
             return {'accepted': True, 'id': profile.id}
         if command == 'visibility':
@@ -1165,19 +1219,17 @@ class HeadlessService:
                 raise ValueError('预览模式不修改正式配置')
             if set(args) - {'go_key', 'deepseek_key'}:
                 raise ValueError('无效密钥参数')
-            go_key = args.get('go_key')
-            ds_key = args.get('deepseek_key')
-            if go_key is not None:
-                if not isinstance(go_key, str):
-                    raise ValueError('OpenCode Go 密钥格式无效')
-                if go_key.strip():
-                    monitor.save_go_key(go_key.strip())
-            if ds_key is not None:
-                if not isinstance(ds_key, str):
-                    raise ValueError('DeepSeek 密钥格式无效')
-                if ds_key.strip():
-                    monitor.save_deepseek_key(ds_key.strip())
-            self.refresh()
+            monitor.save_credentials(args.get('go_key', ''), args.get('deepseek_key', ''))
+            changed = {source for field, source in (('go_key', 'opencode'), ('deepseek_key', 'deepseek'))
+                       if args.get(field, '').strip()}
+            with self._lock:
+                # A request started with a previous key cannot populate the new account.
+                for source in changed:
+                    self._clear_quota(source)
+                    self.errors[source] = ''
+                busy = self._refresh_tasks.active & changed
+                self._pending_key_refresh.update(busy)
+                self.refresh(sources=changed - busy)
             return {
                 'go_configured': bool(monitor.load_go_key()),
                 'deepseek_configured': bool(monitor.load_deepseek_key()),
@@ -1188,6 +1240,8 @@ class HeadlessService:
             if set(args) != {'id'}:
                 raise ValueError('无效服务器查询参数')
             profile_id = args.get('id')
+            if not isinstance(profile_id, str):
+                raise ValueError('无效服务器编号')
             if profile_id == 'new':
                 base = dict(self._profiles.profiles[0].cfg)
                 return {
@@ -1226,13 +1280,24 @@ class HeadlessService:
                 raise ValueError('服务器不存在')
             cfg = dict((profile or self._profiles.profiles[0]).cfg)
             for k, v in fields.items():
-                if not isinstance(v, (str, int, float)):
+                if (not isinstance(v, str) and not _finite_number(v)) or (
+                    isinstance(v, str) and (len(v) > 4096 or any(c in v for c in '\x00\r\n'))
+                ):
                     raise ValueError(f'配置项 {k} 格式无效')
                 cfg[k] = str(v)
             clean = self._ssh_api.normalize_config(cfg, strict=True)
             if profile is not None:
+                if any(other is not profile and self._ssh_api.target_id(other.cfg) == self._ssh_api.target_id(clean)
+                       for other in self._profiles.profiles):
+                    raise ValueError('该服务器与已有连接配置相同')
                 profile.api.atomic_write_json(profile.api.CONFIG_PATH, clean)
                 profile.backend.reload_config()
+                if profile.cfg != clean:
+                    raise ValueError('服务器配置未能重新加载，请稍后重试')
+                if getattr(profile, 'configured', True) is False:
+                    profile.configured = True
+                    if self._profiles.start_collectors:
+                        profile.backend.start_workers()
                 saved_id = profile.id
             else:
                 added = self._profiles.add(clean)
@@ -1324,7 +1389,7 @@ def main(handle: int, parent_pid: int, preview: bool = False) -> None:
             if now >= next_parent_check:
                 next_parent_check = now + 2.0
                 try:
-                    if parent_proc.create_time() != born:
+                    if not parent_proc.is_running() or parent_proc.create_time() != born:
                         break
                 except psutil.Error:
                     break
@@ -1337,7 +1402,7 @@ def main(handle: int, parent_pid: int, preview: bool = False) -> None:
                 for _ in range(16):
                     request = recv_json(connection)
                     try:
-                        result = service.dispatch(request['command'], request.get('args') or {})
+                        result = service.dispatch(request['command'], request.get('args', {}))
                         response = {'id': request['id'], 'result': result}
                     except Exception as error:
                         response = {'id': request.get('id'), 'error': str(error)}
@@ -1347,7 +1412,7 @@ def main(handle: int, parent_pid: int, preview: bool = False) -> None:
                         break
                     if not connection.poll(0):
                         break
-            except (EOFError, OSError):
+            except (EOFError, OSError, ValueError):
                 break
     finally:
         service.close()

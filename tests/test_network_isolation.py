@@ -1,6 +1,6 @@
-import os,io,threading,time,unittest
+import os,threading,time,unittest
 from unittest.mock import patch,MagicMock
-import proxy_test_guard
+import proxy_test_guard  # noqa: F401
 import account_transport as transport
 from refresh_tasks import RefreshTasks
 

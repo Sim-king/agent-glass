@@ -41,6 +41,19 @@ def system_disk_free():
     except OSError:return None
 
 
+def checked_root(path):
+    """Reject links anywhere above a cleanup root, including profile junctions."""
+    root = Path(path)
+    if not root.is_absolute() or root == Path(root.anchor) or '..' in root.parts:
+        raise OSError('清理目录无效')
+    for part in (*reversed(root.parents), root):
+        info = part.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)
+                or getattr(info, 'st_file_attributes', 0) & REPARSE):
+            raise OSError('清理目录包含链接，已跳过')
+    return root.resolve(strict=True)
+
+
 def eligible(name, info, now, min_age=MIN_AGE_SECONDS):
     attrs = getattr(info, 'st_file_attributes', 0)
     return (name.lower().endswith('.tmp') and
@@ -90,7 +103,7 @@ def delete_unlocked(path, now, *, expected=None, min_age=MIN_AGE_SECONDS, script
         info = FileInfo()
         if not api.GetFileInformationByHandle(handle, ctypes.byref(info)):
             return None
-        if info.attributes & (REPARSE | 0x10 | (0 if script_mode else HIDDEN_SYSTEM)) or (not script_mode and info.links != 1):
+        if info.attributes & (REPARSE | 0x10 | (0 if script_mode else HIDDEN_SYSTEM)) or info.links != 1:
             return None
         ticks = (info.modified.high << 32) | info.modified.low
         modified = ticks / 10_000_000 - 11644473600
@@ -112,6 +125,7 @@ def delete_unlocked(path, now, *, expected=None, min_age=MIN_AGE_SECONDS, script
         modified_ns = (ticks - 116444736000000000) * 100
         if expected is not None and (file_id, size, modified_ns) != expected:
             return None
+        basic = None
         if script_mode and info.attributes & 1:
             class BasicInfo(ctypes.Structure):
                 _fields_ = [('created', ctypes.c_longlong), ('accessed', ctypes.c_longlong),
@@ -122,6 +136,9 @@ def delete_unlocked(path, now, *, expected=None, min_age=MIN_AGE_SECONDS, script
                 return None
         disposition = Disposition(1)
         if not api.SetFileInformationByHandle(handle, 4, ctypes.byref(disposition), ctypes.sizeof(disposition)):
+            if basic is not None:
+                basic.attributes = info.attributes
+                api.SetFileInformationByHandle(handle, 0, ctypes.byref(basic), ctypes.sizeof(basic))
             return None
         return size
     finally:
@@ -134,7 +151,7 @@ def scan_temp(*, min_age=MIN_AGE_SECONDS, _root=None, _now=None):
     info = root.lstat()
     if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & REPARSE:
         raise OSError('临时目录不可用或是链接，已停止扫描')
-    root = root.resolve(strict=True)
+    root = checked_root(root)
     now = time.time() if _now is None else _now
     items = []
     errors = scanned = 0
@@ -150,7 +167,7 @@ def scan_temp(*, min_age=MIN_AGE_SECONDS, _root=None, _now=None):
                 if not eligible(entry.name, info, now, min_age):
                     continue
                 info = os.stat(entry.path, follow_symlinks=False)
-                if not info.st_ino or not eligible(entry.name, info, now, min_age):
+                if not info.st_ino or info.st_nlink != 1 or not eligible(entry.name, info, now, min_age):
                     errors += 1
                     continue
                 items.append({'name':entry.name,'size':info.st_size,
@@ -178,7 +195,7 @@ def scan_selected(categories, *, include_other=False, min_age=86400,
             root=Path(targets[category]);st=root.lstat()
             if not stat.S_ISDIR(st.st_mode) or getattr(st,'st_file_attributes',0)&REPARSE:
                 errors+=1;continue
-            root=root.resolve(strict=True)
+            root=checked_root(root)
             normalized=os.path.normcase(str(root))
             if normalized in seen_roots:continue
             seen_roots.add(normalized)
@@ -210,7 +227,7 @@ def scan_selected(categories, *, include_other=False, min_age=86400,
                                     (not include_other and not name.endswith('.tmp')) or
                                     info.st_mtime>now-min_age):continue
                                 info=os.stat(entry.path,follow_symlinks=False)
-                                if (not info.st_ino or not stat.S_ISREG(info.st_mode) or
+                                if (not info.st_ino or info.st_nlink != 1 or not stat.S_ISREG(info.st_mode) or
                                     getattr(info,'st_file_attributes',0)&(REPARSE|HIDDEN_SYSTEM) or
                                     info.st_mtime>now-min_age):
                                     errors+=1;continue
@@ -236,7 +253,7 @@ def execute_plan(plan, *, _now=None, _delete=None):
         roots=(plan['roots'] if 'roots' in plan else
                [{'root':plan['root'],'root_identity':plan['root_identity'],'category':'user'}])
         for entry in roots:
-            info=entry['root'].lstat()
+            info=checked_root(entry['root']).lstat()
             if (not stat.S_ISDIR(info.st_mode) or getattr(info,'st_file_attributes',0)&REPARSE
                     or (info.st_dev,info.st_ino)!=entry['root_identity']):
                 raise OSError('临时目录已变化，请重新扫描')
@@ -271,7 +288,7 @@ def clean_temp(*, _root=None, _delete=delete_unlocked, _now=None):
         info = root.lstat()
         if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & REPARSE:
             raise OSError('临时目录不可用或是链接，已停止清理')
-        root = root.resolve(strict=True)
+        root = checked_root(root)
         now = time.time() if _now is None else _now
         count = size = skipped = 0
         limited = False
@@ -284,7 +301,7 @@ def clean_temp(*, _root=None, _delete=delete_unlocked, _now=None):
                     # DirEntry.stat on Windows may report st_ino as zero;
                     # os.stat obtains the file identity needed for rechecking.
                     info = os.stat(entry.path, follow_symlinks=False)
-                    if not info.st_ino or not eligible(entry.name, info, now):
+                    if not info.st_ino or info.st_nlink != 1 or not eligible(entry.name, info, now):
                         skipped += 1
                         continue
                     if count >= MAX_FILES:

@@ -65,17 +65,44 @@ async function testDashboard(page) {
     checks.agent=document.querySelectorAll('#modal .trend-column').length===7 &&
       $('#modal .history-table tr:nth-child(2) td:nth-child(3)').textContent===format(2000000);
     $('#modal').close();
-    next.mode='float';
-    for(const q of Object.values(next.quotas))q.updated_ts=now-7200;
-    render(next);
+    checks.edges=['nw','sw','ne','se','w','e','n','s'].every(edge=>$('.edge.'+edge).offsetWidth>0);
+    checks.noFalseAlarm=computeWangMood(next).mood!=='alert';
+    const offline=structuredClone(next);
+    offline.balance={available:false,updated_ts:now-7200,balances:[{currency:'CNY',total:'0.00'}]};
+    for(const q of Object.values(offline.quotas))q.updated_ts=now-7200;
+    offline.quotas.codex.meters[0].limited=true;
+    offline.quotas.codex.meters[0].pace={level:'danger',label:'已达上限'};
+    render(offline);
+    const mood=computeWangMood(offline);
+    checks.noStaleAlert=mood.mood==='warn' && computeBallPill(offline,mood).tone==='warn';
+    checks.old=$('#lowest').textContent.includes('上次') && !$('.quota-pace') &&
+      $('[data-provider=deepseek]').textContent.includes('上次余额');
+    const login=structuredClone(next);
+    login.quotas.codex={error:'Codex 登录已失效，请用 ChatGPT 重新登录 Codex 后重试。',login_required:true,meters:[]};
+    render(login);
+    const codex=$('[data-provider=codex]');
+    checks.auth=codex.textContent.includes('需重新登录') && !!codex.querySelector('button') &&
+      !codex.querySelector('.quota-meter') && $('#lowest').textContent==='72%';
+    login.quotas.codex=quota(15);
+    delete login.errors.codex;
+    render(login);
+    checks.recovered=computeWangMood(login).mood==='alert' && $('#lowest').textContent==='15%' &&
+      !$('[data-provider=codex] .error');
+    offline.mode='float';
+    render(offline);
     applyShadeUI(true);
-    const chip=$('.shade-chip');
-    chip.focus();
-    render(next);
-    checks.old=chip.textContent.includes('上次') && $('#lowest').textContent.includes('上次');
-    checks.focus=document.activeElement===chip && chip.isConnected;
-    checks.compact=[...document.querySelectorAll('.shade-chip')].every(n=>n.scrollWidth<=n.clientWidth+1);
-    checks.edges=['nw','sw','ne','se','w','e'].every(edge=>$('.edge.'+edge).offsetWidth>0);
+    const ball=$('#float-ball');
+    ball.focus();
+    render(offline);
+    checks.focus=document.activeElement===ball && ball.isConnected;
+    checks.compact=ball.offsetWidth>0 && ball.getBoundingClientRect().right<=innerWidth &&
+      !$('#frame').offsetWidth && !$('.edge.e').offsetWidth;
+    applyShadeUI(false);
+    renderPlatterDetailCard('quotas',offline,true);
+    checks.platter=$('#orbital-platter').offsetWidth>0 && !ball.offsetWidth &&
+      $('#platter-card').textContent.includes('上次数据') && !$('#platter-card').textContent.includes('最低 4%');
+    renderPlatterDetailCard('quotas',login,true);
+    checks.platterLive=$('#platter-card').textContent.includes('最低 15%');
     return checks;
   });
 }

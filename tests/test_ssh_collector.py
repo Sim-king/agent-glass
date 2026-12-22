@@ -1,10 +1,9 @@
-import io
+import proxy_test_guard  # noqa: F401
 import json
 import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
 from unittest import mock

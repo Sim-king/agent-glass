@@ -1,8 +1,7 @@
-import proxy_test_guard
+import proxy_test_guard  # noqa: F401
 import unittest
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace as NS
 from unittest.mock import MagicMock,patch
 from headless_backend import HeadlessService,history_for_display
 from web_dashboard import Bridge,load_prefs,window_size

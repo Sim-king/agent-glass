@@ -401,6 +401,7 @@ function renderPlatterDetailCard(kind,data,force=false){
   kind,
   t:data?.tokens?.total,a:data?.tokens?.active_ts,s:data?.tokens?.sources,m:data?.tokens?.models?.slice(0,3),
   q:data?.quotas,b:data?.balance,ssh:data?.ssh,ack:prefs.ackOfflineSsh,h:data?.sources_health,r:data?.refreshing,
+  stale:quotaOverview(data||{}).failedProviders.map(p=>p.provKey),dsOld:balanceOutdated(data),
   e:data?.errors,st:prefs.style,th:prefs.theme
  });
  if(!force&&platterCardRenderKey===snapKey)return;
@@ -456,13 +457,13 @@ function renderPlatterDetailCard(kind,data,force=false){
   if(topM)body.append(el('p','pcard-subline',topM));
   addFootBtn('近 7 天明细',true,()=>openMainAndJump('tokens'));
  }else if(kind==='quotas'){
-  set(titleEl,'实时额度');
+  set(titleEl,'额度概览');
   const ov=quotaOverview(data||{});
-  set(badgeEl,ov.worst?`最低 ${Math.round(ov.worst.meter.remaining)}%`:'等待中');
-  if(ov.worst){
-   const p=ov.worst.meter.remaining;
-   badgeEl.dataset.tone=ov.worst.meter.limited||p<20?'danger':p<50?'warn':'ok';
-  }
+  const current=ov.current[0]?.meter;
+  set(badgeEl,current?`最低 ${Math.round(current.remaining)}%`:ov.failedProviders.length?'待更新':'等待中');
+  if(current){
+   badgeEl.dataset.tone=current.limited||current.remaining<20?'danger':current.remaining<50||ov.failedProviders.length?'warn':'ok';
+  }else if(ov.failedProviders.length)badgeEl.dataset.tone='warn';
   let anyMeter=false;
   for(const [k,label]of [['codex','GPT / Codex'],['opencode','OpenCode Go'],['antigravity','反重力']]){
    const q=data?.quotas?.[k];
@@ -470,10 +471,12 @@ function renderPlatterDetailCard(kind,data,force=false){
    if(!meters.length&&!q?.error)continue;
    anyMeter=true;
    const grp=el('div','pcard-group');
-   grp.append(el('div','pcard-group-title',label+(q?.error?' · 读取异常':'')));
+   const old=ov.failedProviders.some(p=>p.provKey===k);
+   const status=q?.login_required?'需重新登录':old?(meters.length?'上次数据':'读取异常'):'';
+   grp.append(el('div','pcard-group-title',label+(status?' · '+status:'')));
    for(const m of meters.slice(0,4)){
     const rem=Number.isFinite(m.remaining)?Math.max(0,Math.min(100,m.remaining)):null;
-    const tone=q?.error?'warn':m.limited||(rem!==null&&rem<20)?'danger':rem!==null&&rem<50?'warn':'ok';
+    const tone=old?'warn':m.limited||(rem!==null&&rem<20)?'danger':rem!==null&&rem<50?'warn':'ok';
     const row=el('div','pcard-meter');
     const top=el('div','pcard-meter-top');
     const lblText=shortQuotaLabel(m.label)+(m.reset?' · '+m.reset.replace(/后重置$/,''):'');
@@ -539,12 +542,13 @@ function renderPlatterDetailCard(kind,data,force=false){
   const bal=data?.balance||{balances:[],available:null,error:''};
   const b0=bal.balances?.[0];
   set(titleEl,'DeepSeek API');
-  set(badgeEl,b0?(bal.available===false?'不可调用':'可调用'):(bal.error?'异常':'待更新'));
-  badgeEl.dataset.tone=bal.error?'warn':b0?(bal.available===false?'danger':'ok'):'';
+  const old=balanceOutdated(data);
+  set(badgeEl,old&&b0?'上次余额':b0?(bal.available===false?'不可调用':'可调用'):(bal.error?'异常':'待更新'));
+  badgeEl.dataset.tone=old?'warn':b0?(bal.available===false?'danger':'ok'):'';
   if(b0){
    const sign=b0.currency==='CNY'?'¥':'$';
    const hero=el('div','pcard-hero',sign+fmtMoney(b0.total));
-   if(bal.available===false)hero.dataset.tone='danger';
+   if(!old&&bal.available===false)hero.dataset.tone='danger';
    body.append(hero);
    const chips=el('div','pcard-chips');
    chips.append(el('span','pcard-chip',`充值 ${sign}${fmtMoney(b0.topped_up)}`),el('span','pcard-chip',`赠金 ${sign}${fmtMoney(b0.granted)}`));
@@ -553,7 +557,7 @@ function renderPlatterDetailCard(kind,data,force=false){
    if(tot>0){
     const bar=el('div','ds-fuel');
     const tp=Math.round(((Number(b0.topped_up)||0)/tot)*100);
-    const gp=Math.max(0,100-tp);
+    const gp=Math.round(((Number(b0.granted)||0)/tot)*100);
     if(tp>0){const s=el('span','ds-fuel-seg topup');s.style.width=tp+'%';bar.append(s);}
     if(gp>0){const s=el('span','ds-fuel-seg grant');s.style.width=gp+'%';bar.append(s);}
     body.append(bar);
@@ -700,17 +704,11 @@ function computeWangMood(data){
  const idleSsh=servers.filter(s=>checkOnline(s)&&s.occupancy?.status==='idle')
   .sort((a,b)=>((Number.isFinite(b.available_gb)?b.available_gb:-1)-(Number.isFinite(a.available_gb)?a.available_gb:-1)));
 
- const qShort={codex:'Codex',opencode:'OpenCode Go',antigravity:'反重力'};
- const allMeters=[];
- for(const [k,q]of Object.entries(data.quotas||{})){
-  for(const m of q?.meters||[]){
-   if(Number.isFinite(m.remaining))allMeters.push({k,label:qShort[k]||k,m});
-  }
- }
- allMeters.sort((a,b)=>(Number(Boolean(b.m.limited))-Number(Boolean(a.m.limited)))||(a.m.remaining-b.m.remaining));
- const worst=allMeters[0]||null;
+ const overview=quotaOverview(data);
+ const liveQuota=overview.current[0];
+ const worst=liveQuota?{label:liveQuota.provLabel,m:liveQuota.meter}:null;
  const healthBad=(data.sources_health||[]).filter(h=>h.state==='error'||h.state==='warn'||h.state==='stale');
- const balUnavailable=data.balance?.available===false;
+ const balUnavailable=data.balance?.available===false&&!balanceOutdated(data);
  const tokText=data.tokens?.total!=null?`今日已用 ${formatCnTokens(data.tokens.total)} tokens`:'今日用量读取中';
 
  // Priority 1: Alert (quota <20% / limited, unacknowledged offline SSH, or DeepSeek unavailable)
@@ -764,12 +762,15 @@ function computeWangMood(data){
  }
 
  // Priority 3: Warn (source error/stale, quota 20-49%, SSH warning/other busy)
- if(healthBad.length||(worst&&worst.m.remaining<50)||warnSsh.length||otherSsh.length){
+ if(healthBad.length||overview.failedProviders.length||balanceOutdated(data)||(worst&&worst.m.remaining<50)||warnSsh.length||otherSsh.length){
   const parts=[];
   let action=null;
   if(healthBad.length){
    parts.push(`${healthBad[0].label}${healthBad[0].state==='stale'?'数据已过期':'读取异常'}`);
    action={label:'查看刷新状态',run:()=>$('#status').click()};
+  }else if(overview.failedProviders.length||balanceOutdated(data)){
+   parts.push('部分额度或余额没有最新数据');
+   action={label:'查看额度详情',run:()=>jumpToKpi('quotas')};
   }
   if(worst&&worst.m.remaining<50){
    parts.push(`${worst.label} 剩余 ${Math.round(worst.m.remaining)}%`);
@@ -815,13 +816,13 @@ function computeWangMood(data){
 function computeBallPill(data,info){
  if(!data)return {text:'待命',tone:''};
  if(info.mood==='alert'){
-  const ov=quotaOverview(data);
-  if(ov.worst&&(ov.worst.meter.limited||ov.worst.meter.remaining<20)){
-   return {text:ov.worst.meter.limited?'受限':Math.round(ov.worst.meter.remaining)+'%',tone:'danger'};
+  const current=quotaOverview(data).current[0]?.meter;
+  if(current&&(current.limited||current.remaining<20)){
+   return {text:current.limited?'受限':Math.round(current.remaining)+'%',tone:'danger'};
   }
   const servers=data.ssh||[];
   if(servers.some(isServerOfflineUnacked))return {text:'断线',tone:'danger'};
-  if(data.balance?.available===false)return {text:'余额!',tone:'danger'};
+  if(data.balance?.available===false&&!balanceOutdated(data))return {text:'余额!',tone:'danger'};
   return {text:'警报',tone:'danger'};
  }
  if(info.mood==='working'){
@@ -834,6 +835,7 @@ function computeBallPill(data,info){
  }
  if(firstPin==='deepseek'){
   const b=data.balance?.balances?.[0];
+  if(balanceOutdated(data))return {text:'待更新',tone:'warn'};
   if(b)return {text:(b.currency==='CNY'?'¥':'$')+Math.round(Number(b.total)||0),tone:data.balance?.available===false?'danger':'ok'};
   return {text:'DS',tone:data.errors?.deepseek?'warn':''};
  }
@@ -844,10 +846,11 @@ function computeBallPill(data,info){
   return {text:list.length?`${up}/${list.length}`:((data.ssh||[]).length?'已省略':'SSH'),tone:list.length&&up<list.length?'warn':'ok'};
  }
  const ov=quotaOverview(data);
- if(ov.worst){
-  const pct=Math.round(ov.worst.meter.remaining);
-  return {text:pct+'%',tone:pct<20?'danger':pct<50?'warn':'ok'};
+ if(ov.current.length){
+  const pct=Math.round(ov.current[0].meter.remaining);
+  return {text:pct+'%',tone:pct<20?'danger':pct<50||ov.failedProviders.length?'warn':'ok'};
  }
+ if(ov.failedProviders.length)return {text:'待更新',tone:'warn'};
  return {text:info.tag||'在线',tone:''};
 }
 const ORBITAL_SPECS=[
@@ -1134,7 +1137,7 @@ function renderOrbitalPlatter(data,info){
  // 4. DeepSeek pod
  const dPod=orbPodEls.deepseek;
  const dsBal=data?.balance?.balances?.[0];
- const dsErr=Boolean(data?.errors?.deepseek);
+ const dsErr=Boolean(data?.balance?.error||data?.errors?.deepseek);
  const dsStale=isStaleTs(data?.balance?.updated_ts,'deepseek');
  if(dsBal){
   const sign=dsBal.currency==='CNY'?'¥':'$';
@@ -1607,6 +1610,9 @@ function sshShortState(server){
 }
 
 const qShortName={codex:'Codex',opencode:'Go',antigravity:'反重力'};
+function balanceOutdated(data){
+ return Boolean(data?.balance?.error||data?.errors?.deepseek||isStaleTs(data?.balance?.updated_ts,'deepseek'));
+}
 function quotaOverview(data){
  const current=[],previous=[],failedProviders=[];
  for(const [provKey,q] of Object.entries(data.quotas||{})){
@@ -1752,7 +1758,7 @@ function render(data){
  }
 
  const dsBal=data.balance?.balances?.[0];
- const dsErr=Boolean(data.errors?.deepseek);
+ const dsErr=Boolean(data.balance?.error||data.errors?.deepseek);
  const dsStale=isStaleTs(data.balance?.updated_ts,'deepseek');
  const dsNode=$('#ds-balance');
  if(dsNode){
@@ -1764,7 +1770,7 @@ function render(data){
    setKpiValue(dsNode,'—');
    dsNode.style.color=dsErr?'var(--amber)':'var(--muted)';
   }
-  dsNode.title=dsErr?('读取异常 · '+data.errors.deepseek):dsStale?'DeepSeek 余额数据已过期，建议刷新':'DeepSeek API 可用余额';
+  dsNode.title=dsErr?('读取异常 · '+(data.balance?.error||data.errors?.deepseek)):dsStale?'DeepSeek 余额数据已过期，建议刷新':'DeepSeek API 可用余额';
  }
  const online=activeSsh.filter(isServerOnline).length;
  const hasWarnSsh=activeSsh.some(s=>isServerWarn(s)||s.health==='unknown');
@@ -2908,6 +2914,7 @@ function renderShadeStrip(data,{worst,failedProviders,dsBal,dsErr,dsStale}){
 function summarizeQuotas(data,overview=quotaOverview(data)){
  const codex=data.quotas?.codex,opencode=data.quotas?.opencode,agQ=data.quotas?.antigravity,bal=data.balance,ag=data.antigravity;
  const meterPart=(label,q,err)=>{
+  if(q?.login_required)return label+' 需登录';
   if(!q?.meters?.length)return `${label} ${err?'失败':'待更新'}`;
   const minVal=Math.min(...q.meters.map(m=>Number.isFinite(m.remaining)?m.remaining:100));
   const old=err||q.error||isStaleTs(q.updated_ts,q===agQ?'antigravity':q===opencode?'opencode':'codex');
@@ -2931,7 +2938,7 @@ function summarizeQuotas(data,overview=quotaOverview(data)){
  const lowest=overview.current.length?Math.min(...overview.current.map(e=>e.meter.remaining)):null;
  const anyErr=overview.failedProviders.some(p=>p.hasErr)||Boolean(bal?.error||data.errors?.deepseek);
  const anyStale=overview.failedProviders.some(p=>p.isStale)||isStaleTs(bal?.updated_ts,'deepseek');
- const balLow=bal?.available===false&&!bal?.error&&!isStaleTs(bal?.updated_ts,'deepseek');
+ const balLow=bal?.available===false&&!balanceOutdated(data);
  let health='ok',badge='待更新';
  if(limited||(lowest!==null&&lowest<20)||balLow){
   health='danger';
@@ -3080,7 +3087,7 @@ function buildMetersContent(data,providerKey=''){
    resetEl.title=meter.reset;
    row.append(resetEl);
   }
-  if(meter.pace&&(meter.pace.level==='warn'||meter.pace.level==='danger')&&meter.pace.label){
+  if(!isStale&&meter.pace&&(meter.pace.level==='warn'||meter.pace.level==='danger')&&meter.pace.label){
    const pacePill=el('span','quota-pace',meter.pace.label);
    pacePill.dataset.level=meter.pace.level;
    if(meter.pace.detail)pacePill.title=meter.pace.detail;
@@ -3089,7 +3096,7 @@ function buildMetersContent(data,providerKey=''){
   grid.append(row);
  }
  if((data.meters||[]).length)frag.append(grid);
- else frag.append(makeQuotaSkeleton(providerKey==='antigravity'?4:2));
+ else if(!data.error)frag.append(makeQuotaSkeleton(providerKey==='antigravity'?4:2));
  if(data.error){
   frag.append(el('p','error',data.error));
   const acts=buildErrorActions(providerKey,data.error);
@@ -3129,10 +3136,10 @@ function renderQuotasSection(data){
   const q=data.quotas?.[key]||{meters:[],error:'',updated:''};
   const prefixBase=key==='antigravity'&&agToday!=null?`今日 ${formatCnTokens(agToday)} · `:'';
   const qStale=!q.error&&isStaleTs(q.updated_ts,key);
-  const metaText=Number.isFinite(q.updated_ts)
+  const metaText=q.login_required?'需重新登录':Number.isFinite(q.updated_ts)
    ?(prefixBase+(q.error?'上次 · ':qStale?'过期 · ':'更新 ')+formatRelAge(q.updated_ts))
    :(q.updated?(prefixBase+(q.error?'上次 · ':'更新 ')+q.updated):(prefixBase+(q.error?'读取失败':'等待中')));
-  const metaEl=el('span','quota-block-meta'+(qStale?' is-stale':''),metaText);
+  const metaEl=el('span','quota-block-meta'+(qStale||q.error?' is-stale':''),metaText);
   if(Number.isFinite(q.updated_ts)){
    metaEl.dataset.freshTs=String(q.updated_ts);
    metaEl.dataset.freshPrefix=prefixBase+(q.error?'上次 · ':qStale?'过期 · ':'更新 ');
@@ -3157,7 +3164,9 @@ function renderQuotasSection(data){
   dsHeadMeta.append(dsFresh);
  }
  let dsPill;
- if(bal.balances?.length){
+ if(bal.balances?.length&&balanceOutdated(data)){
+  dsPill=el('span','status-pill neutral-pill','上次余额');
+ }else if(bal.balances?.length){
   dsPill=el('span','status-pill');dsPill.dataset.available=String(bal.available!==false);
   dsPill.append(el('i'),document.createTextNode(bal.available?'可调用':'不可调用'));
  }else{
@@ -3199,7 +3208,7 @@ function renderQuotasSection(data){
    }
    dsBody.append(bar);
   }
- }else{
+ }else if(!bal.error){
   dsBody.append(makeTideWait('等待余额数据…'));
  }
  if(bal.error){
@@ -3771,8 +3780,15 @@ async function showCredentialsModal(){
   const payload={};
   if(goInp.value.trim())payload.go_key=goInp.value.trim();
   if(dsInp.value.trim())payload.deepseek_key=dsInp.value.trim();
+  if(!Object.keys(payload).length){save.disabled=false;toast('请先输入要更新的密钥','info');return;}
   const res=await call('save_credentials',payload);
-  if(res){last.quotas_bundle=null;await poll();$('#modal').close();toast('密钥已加密保存并开始刷新');}
+  if(res){
+   goInp.value=dsInp.value='';
+   last.quotas_bundle=null;
+   if(box.isConnected&&modalKind==='credentials')$('#modal').close();
+   toast('密钥已加密保存并开始刷新');
+   await poll();
+  }
   else save.disabled=false;
  };
  actions.append(back,save);

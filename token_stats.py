@@ -146,8 +146,15 @@ def _parse_codex_lines(lines, counts: Counter[date], models: Counter, previous: 
             info = payload.get("info") or {}
             cumulative = (info.get("total_token_usage") or {}).get("total_tokens")
             last = (info.get("last_token_usage") or {}).get("total_tokens")
+            stamp = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
+            day = stamp.astimezone().date()
             if cumulative is not None:
-                cumulative = _nonnegative_int(cumulative)
+                # A corrupt counter must not reset the baseline and inflate the next delta.
+                if isinstance(cumulative, bool):
+                    continue
+                cumulative = int(cumulative)
+                if cumulative < 0:
+                    continue
                 # A resumed thread can begin with a large cumulative total.
                 # The first event contributes only its last request.
                 amount = _nonnegative_int(last) if previous is None else max(0, cumulative - previous)
@@ -156,11 +163,9 @@ def _parse_codex_lines(lines, counts: Counter[date], models: Counter, previous: 
                 amount = _nonnegative_int(last)
             if not amount:
                 continue
-            stamp = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
-            day=stamp.astimezone().date()
             counts[day] += amount
             models[(day,model)] += amount
-        except (ValueError, TypeError, KeyError, AttributeError):
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError, RecursionError):
             continue
     return previous, model
 
@@ -200,21 +205,19 @@ def _codex_detail_incremental(path: Path, cached: tuple | None, mtime_ns: int, s
             base_detail = Counter()
             stream.seek(0)
 
-        complete_lines = []
         trailing_line = b""
-        while True:
-            line = stream.readline()
-            if not line:
-                break
-            if not line.endswith(b"\n"):
-                trailing_line = line
-                break
-            offset += len(line)
-            if b'"token_count"' in line or b'"turn_context"' in line:
-                complete_lines.append(line)
+
+        def complete_lines():
+            nonlocal offset, trailing_line
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    trailing_line = line
+                    break
+                offset += len(line)
+                yield line
+
+        previous, model = _parse_codex_lines(complete_lines(), base_counts, base_detail, previous, model)
         header_sig = (head, tail_signature(stream, offset))
-        if complete_lines:
-            previous, model = _parse_codex_lines(complete_lines, base_counts, base_detail, previous, model)
         if trailing_line:
             ret_counts = Counter(base_counts)
             ret_detail = Counter(base_detail)
@@ -250,7 +253,7 @@ def _opencode_events(path: Path, first_day: date, models=None) -> tuple[Counter[
     go: Counter[date] = Counter()
     deepseek: Counter[date] = Counter()
     cutoff = int(datetime.combine(first_day, time.min).astimezone().timestamp() * 1000)
-    connection = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=3)
+    connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)
     try:
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         table = "session_message" if "session_message" in tables else "message" if "message" in tables else None
@@ -287,7 +290,7 @@ def _opencode_events(path: Path, first_day: date, models=None) -> tuple[Counter[
                         name = name or record.get('modelID')
                         if not isinstance(name,str) or not name.strip():name='OpenCode 未标明模型'
                         models[(day,name.strip()[:120], 'OpenCode')] += amount
-            except (ValueError, TypeError, AttributeError, OSError):
+            except (ValueError, TypeError, AttributeError, OSError, OverflowError, RecursionError):
                 continue
     finally:
         connection.close()
@@ -298,7 +301,7 @@ def _zcode_events(path: Path, first_day: date, models=None) -> Counter[date]:
     """Count ZCode agent turns across all models and completion outcomes."""
     counts: Counter[date] = Counter()
     cutoff = int(datetime.combine(first_day, time.min).astimezone().timestamp() * 1000)
-    connection = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=3)
+    connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=3)
     try:
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "turn_usage" not in tables:
@@ -331,7 +334,11 @@ def _zcode_events(path: Path, first_day: date, models=None) -> Counter[date]:
             stamp,computed=row[:2]
             amount = _nonnegative_int(computed)
             if amount:
-                day=datetime.fromtimestamp(stamp / 1000).date();counts[day] += amount
+                try:
+                    day = datetime.fromtimestamp(stamp / 1000).date()
+                except (TypeError, ValueError, OverflowError, OSError):
+                    continue
+                counts[day] += amount
                 if models is not None:
                     raw_detail=by_turn.get((row[2],row[3]),[]) if can_attribute else []
                     main_detail=[(n,v) for n,v,q in raw_detail if q=='main_turn'] if has_qsource else []
@@ -384,6 +391,8 @@ class TokenStatsReader:
             active_ts: dict[str, float] = {}
             codex_failed = 0
             codex_available, codex_files = _codex_session_files(self.codex_home)
+            for obsolete in self._cache.keys() - set(codex_files):
+                del self._cache[obsolete]
             if codex_available:
                 cutoff = datetime.combine(first_day, time.min).astimezone().timestamp()
                 for path in codex_files:
@@ -464,6 +473,11 @@ class TokenStatsReader:
             if self.antigravity_reader.last_active_ts:
                 active_ts['antigravity'] = self.antigravity_reader.last_active_ts
             for (day,name),amount in anti_models.items():model_counts[(day,name,SOURCE_NAMES['antigravity'])]+=amount
+            # Group once, including during the 26-week backfill.
+            by_day = {}
+            for (day, name, source), amount in model_counts.items():
+                if amount:
+                    by_day.setdefault(day, []).append((name, source, amount))
             rows = tuple(DayTokens(
                 day=today - timedelta(days=offset),
                 codex=codex[today - timedelta(days=offset)],
@@ -473,8 +487,8 @@ class TokenStatsReader:
                 workbuddy=buddy[today - timedelta(days=offset)],
                 antigravity=anti[today - timedelta(days=offset)],
                 zcode=zcode[today - timedelta(days=offset)],
-                models=tuple(sorted(((name,source,amount) for (day,name,source),amount in model_counts.items()
-                                     if day==today-timedelta(days=offset) and amount),key=lambda item:(-item[2],item[0],item[1]))),
+                models=tuple(sorted(by_day.get(today - timedelta(days=offset), ()),
+                                    key=lambda item: (-item[2], item[0], item[1]))),
             ) for offset in range(days))
             return DailyTokenStats(
                 rows, codex_available, bool(sources),

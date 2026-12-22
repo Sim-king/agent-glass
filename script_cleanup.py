@@ -6,7 +6,7 @@ import stat
 import sys
 import time
 import psutil
-from cache_cleanup import REPARSE, delete_unlocked, system_temp
+from cache_cleanup import REPARSE, checked_root, delete_unlocked, system_temp
 
 LABELS = {'user':'用户 Temp', 'system':'Windows Temp', 'chrome':'Chrome 缓存', 'edge':'Edge 缓存'}
 MAX_SCRIPT_SCANNED = 100_000
@@ -95,7 +95,9 @@ def script_roots(_users=None, _temp=None, _system=None):
     for category,subdir in (('chrome','Google/Chrome'),('edge','Microsoft/Edge')):
         for profile in profiles:
             data=profile/'AppData/Local'/subdir/'User Data'
-            try: browser_profiles=[p for p in data.iterdir() if p.is_dir() and (p.name=='Default' or p.name.startswith('Profile '))]
+            try:
+                data=checked_root(data)
+                browser_profiles=[p for p in data.iterdir() if p.is_dir() and (p.name=='Default' or p.name.startswith('Profile '))]
             except OSError: browser_profiles=[]
             for bp in browser_profiles:
                 roots.extend((category,bp/name) for name in ('Cache','Code Cache','GPUCache'))
@@ -115,7 +117,7 @@ def scan_script(*, _roots=None, _running=None):
             root=Path(path); info=root.lstat()
             if not stat.S_ISDIR(info.st_mode) or getattr(info,'st_file_attributes',0)&REPARSE:
                 errors+=1; continue
-            root=root.resolve(strict=True); key=os.path.normcase(str(root))
+            root=checked_root(root); key=os.path.normcase(str(root))
             if key in seen: continue
             if protected_meipass and key == protected_meipass: continue
             seen.add(key); info=root.stat(); idx=len(roots)
@@ -143,7 +145,7 @@ def scan_script(*, _roots=None, _running=None):
                                 if is_dir:
                                     directories.append({'name':relative,'root_index':idx,'identity':(info.st_dev,info.st_ino)})
                                     stack.append(Path(entry.path))
-                                elif stat.S_ISREG(info.st_mode) and info.st_ino:
+                                elif stat.S_ISREG(info.st_mode) and info.st_ino and info.st_nlink == 1:
                                     items.append({'name':relative,'size':info.st_size,'identity':identity,'root_index':idx,'category':category})
                                     counts[category]['count']+=1; counts[category]['bytes']+=info.st_size
                             except OSError: errors+=1
@@ -173,7 +175,7 @@ def execute_script(plan, progress=None, *, _running=None, _delete=None):
     skipped=0; count=0; size=0; last_progress=0.0
     for index,entry in enumerate(plan['roots']):
         try:
-            st=entry['root'].lstat()
+            st=checked_root(entry['root']).lstat()
             valid[index]=(entry['category'] not in running and stat.S_ISDIR(st.st_mode)
                           and not getattr(st,'st_file_attributes',0)&REPARSE
                           and (st.st_dev,st.st_ino)==entry['identity'])
@@ -260,7 +262,7 @@ def clean_script_now(progress=None, *, _roots=None, _running=None, _delete=None)
             root=Path(path); root_info=root.lstat()
             if not stat.S_ISDIR(root_info.st_mode) or getattr(root_info,'st_file_attributes',0)&REPARSE:
                 result['skipped']+=1;groups[category]['skipped']+=1;continue
-            root=root.resolve(strict=True);key=os.path.normcase(str(root))
+            root=checked_root(root);key=os.path.normcase(str(root))
             if key in seen: continue
             if protected_meipass and key == protected_meipass: continue
             seen.add(key);root_identity=(root_info.st_dev,root_info.st_ino)
@@ -301,7 +303,7 @@ def clean_script_now(progress=None, *, _roots=None, _running=None, _delete=None)
                                         result['skipped']+=1;groups[category]['skipped']+=1
                                     elif is_dir:
                                         stack.append((Path(entry.path),False,(info.st_dev,info.st_ino)))
-                                    elif stat.S_ISREG(info.st_mode) and info.st_ino:
+                                    elif stat.S_ISREG(info.st_mode) and info.st_ino and info.st_nlink == 1:
                                         identity=(info.st_ino,info.st_size,info.st_mtime_ns)
                                         size=delete(Path(entry.path),time.time(),expected=identity,min_age=None,script_mode=True)
                                         if size is None:

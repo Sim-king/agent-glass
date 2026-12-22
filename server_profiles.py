@@ -21,7 +21,7 @@ def isolated_api(source_api, config_path):
     try:
         spec.loader.exec_module(api)
         api.APP_DIR = source_api.APP_DIR
-        api.configure_runtime(str(config_path))
+        api.configure_runtime(str(config_path), read_only=source_api._READ_ONLY)
     except Exception:
         sys.modules.pop(name, None)
         raise
@@ -65,7 +65,7 @@ class ServerProfiles:
                     profile.backend.start_workers()
             except (OSError, ValueError) as exc:
                 api.log(f'服务器 {profile_id} 未加载：{exc}')
-        if raw.get('selected') in {p.id for p in self.profiles}:
+        if isinstance(raw.get('selected'), str) and raw['selected'] in {p.id for p in self.profiles}:
             self.selected_id = raw['selected']
         self.view_mode = raw.get('view', 'all' if len(self.profiles) > 1 else 'single')
         if self.view_mode not in ('all', 'single'):
@@ -120,6 +120,7 @@ class ServerProfiles:
             self.profiles.remove(profile)
             self.selected_id = previous
             profile.backend.close()
+            sys.modules.pop(profile.api.__name__, None)
             raise
         if self.start_collectors:
             profile.backend.start_workers()
@@ -154,3 +155,5 @@ class ServerProfiles:
     def close(self):
         for profile in self.profiles:
             profile.backend.close()
+            if profile.id != 'primary':
+                sys.modules.pop(profile.api.__name__, None)

@@ -1,5 +1,4 @@
 """共享采集器：每个副本/配置只保留一组 SSH 检测和资源长连接。"""
-import os
 import subprocess
 import threading
 import time
@@ -65,7 +64,6 @@ class Collector:
         stamp = self._stamp()
         if stamp == self._config_stamp:
             return False
-        self._config_stamp = stamp
         raw = self.api.read_json(self.api.CONFIG_PATH)
         if raw is None:
             self.api.log('配置暂时无法读取，继续使用上次有效配置')
@@ -76,6 +74,10 @@ class Collector:
             self.api.log(f'新配置未生效，继续使用上次有效配置：{exc}')
             return False
         with self._lock:
+            # A temporary sharing violation must not mark the edit as applied.
+            if self._stamp() != stamp:
+                return False
+            self._config_stamp = stamp
             if cfg == self.cfg:
                 return False
             changed_target = self.api.target_id(cfg) != self.api.target_id(self.cfg)
@@ -95,6 +97,7 @@ class Collector:
         if changed_target:
             self._close_probe()
             self._login_result = None
+            self._balloon_queue = None
         if reset_stream:
             self._kill_stream()
         if reset_stream or check_changed:
@@ -151,7 +154,8 @@ class Collector:
 
     def _checker_loop(self):
         while not self._stop.is_set():
-            cfg, generation = dict(self.cfg), self._generation
+            with self._lock:
+                cfg, generation = dict(self.cfg), self._generation
             previous = (self.result or {}).get('state', self.api.STATE_UNKNOWN)
             try:
                 result = self._connection_check(cfg)
@@ -263,7 +267,8 @@ class Collector:
         backoff = 2
         paused = None
         while not self._stop.is_set():
-            cfg, generation = dict(self.cfg), self._generation
+            with self._lock:
+                cfg, generation = dict(self.cfg), self._generation
             if not cfg['metrics_enabled'] or not (self.result or {}).get('ssh_ok'):
                 reason = '资源采集已关闭' if not cfg['metrics_enabled'] else 'SSH 不可用，资源采集已暂停'
                 if reason != paused:
@@ -305,7 +310,6 @@ class Collector:
                     pass
 
     def _metrics_stream_once(self, cfg, generation):
-        import base64
         api = self.api
         exe = api.find_ssh_exe()
         if not exe:

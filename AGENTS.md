@@ -52,31 +52,23 @@ py -3.12 -m venv .venv
    - 如用户安装了 Antigravity CLI（`agy`），程序会自动通过 ConPTY 静默调用 `/usage` 读取官方额度（不消耗 LLM Token）。
 
 ### 步骤 4：打包单文件 `dist\AgentGlass.exe`
-> **重要避坑**：PowerShell 在 `$ErrorActionPreference = 'Stop'` 下会把 PyInstaller 输出到 stderr 的 `INFO:` 日志当成报错中断，**务必通过 `cmd /c` 重定向日志运行 PyInstaller**，并先停掉旧进程防止 `dist\AgentGlass.exe` 文件锁占用。
+先在独立目录构建候选文件，避免覆盖运行中的 EXE。`build_exe.bat` 使用 cmd 重定向 PyInstaller 日志，自动运行单元测试和隔离预览自检。通过后才会替换 `dist\AgentGlass.exe`。如果目标文件被占用，保留脚本输出的候选文件，通过托盘正常退出对应工作台后再安装。不要按进程名批量强退。
 
 ```powershell
-Get-Process AgentGlass -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 800
-cmd /c ".\.venv\Scripts\python.exe -X utf8 -m PyInstaller --noconfirm AgentGlass.spec > build_pyinstaller.log 2>&1"
-$buildExit = $LASTEXITCODE
-if ($buildExit -ne 0) { Get-Content build_pyinstaller.log -Tail 30; exit $buildExit }
-Remove-Item build_pyinstaller.log -ErrorAction SilentlyContinue
+.\build_exe.bat --nopause
+if ($LASTEXITCODE -ne 0) { throw '请检查脚本输出及候选目录中的 build.log' }
 ```
 
-### 步骤 5：必须执行打包后健康自检（`--preview --web-health`）
+### 步骤 5：检查打包后的 WebView2 健康报告
+
+上一步生成 `qa\candidate-*\health-*.json`。若需要单独验证现有 EXE，可用以下命令。一次只运行一个预览实例。
+
 ```powershell
-$exe = (Resolve-Path '.\dist\AgentGlass.exe').Path
-$healthPath = Join-Path $env:TEMP 'agentglass_health.json'
-Remove-Item $healthPath -ErrorAction SilentlyContinue
-$proc = Start-Process -FilePath $exe -ArgumentList '--preview','--web-health',$healthPath -Wait -PassThru -NoNewWindow
-"HEALTH_EXIT=$($proc.ExitCode)"
-Get-Content $healthPath -Raw
-Remove-Item $healthPath -ErrorAction SilentlyContinue
+.\.venv\Scripts\python.exe -X utf8 verify_build.py .\dist\AgentGlass.exe
+if ($LASTEXITCODE -ne 0) { throw '打包自检失败' }
 ```
-验收标准（缺一不可）：
-- `HEALTH_EXIT=0`
-- JSON 中 `"ready": true`、`"tokens_loaded": true`、`"horizontal_overflow": false`、`"backend_alive": true`、`"errors": []`。
-- 注意：`--preview` 模式完全隔离，不会污染正式配置，也不会修改开机自启或清理真实文件。
+
+验收时检查本次新生成的报告。`ready`、`tokens_loaded`、`backend_alive`、图表和模式切换检查应为真，`horizontal_overflow` 应为假，`errors` 应为空。需要自动跨屏检查时加 `--dpi-check`。该检查不覆盖真实鼠标拖动。
 
 ### 步骤 6：持久化启动桌面端（与创建快捷方式）
 > **重要避坑**：在 Agent 终端里直接 `& .\dist\AgentGlass.exe` 启动的进程会随终端会话退出被系统回收。请用 `Win32_Process.Create` 独立拉起，并核验进程与命名管道：
