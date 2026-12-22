@@ -371,7 +371,7 @@ class GuiOptimizationTests(unittest.TestCase):
         self.assertTrue(ctrl.should_open_popover_on_fire(3.80))
 
     def test_floating_ball_geometry_and_prefs_persistence(self):
-        from web_native import ball_rect,expand_from_ball_rect,BALL_SIZE
+        from web_native import ball_rect,expand_from_ball_rect,expand_platter_rect,collapse_platter_rect,BALL_SIZE,PLATTER_SIZE
         # Default ball docks comfortably near bottom-right inside work area
         bx,by,bw,bh=ball_rect(None,(0,0,1920,1032),scale=1.0)
         self.assertEqual((bw,bh),(BALL_SIZE,BALL_SIZE))
@@ -380,14 +380,25 @@ class GuiOptimizationTests(unittest.TestCase):
         cx,cy,cw,ch=ball_rect({'x':9999,'y':-50},(0,0,1920,1032),scale=1.0)
         self.assertEqual((cw,ch),(BALL_SIZE,BALL_SIZE))
         self.assertEqual((cx,cy),(1920-BALL_SIZE-10,10))
-        # Expanding from bottom-right ball aligns panel right & bottom with ball
-        px,py,pw,ph=expand_from_ball_rect((bx,by,bw,bh),(385,660),(0,0,1920,1032),margin=10)
-        self.assertEqual((pw,ph),(385,660))
-        self.assertEqual(px+pw,bx+bw)
-        self.assertEqual(py+ph,by+bh)
-        # Expanding from top-left ball aligns panel left & top with ball
-        lx,ly,lw,lh=expand_from_ball_rect((20,20,BALL_SIZE,BALL_SIZE),(385,660),(0,0,1920,1032),margin=10)
-        self.assertEqual((lx,ly,lw,lh),(20,20,385,660))
+        # Expanding into circular radial platter centers on ball & clamps inside work area
+        px,py,pw,ph=expand_platter_rect((500,400,BALL_SIZE,BALL_SIZE),(0,0,1920,1032),scale=1.0)
+        self.assertEqual((pw,ph),(PLATTER_SIZE,PLATTER_SIZE))
+        self.assertEqual((px+pw//2,py+ph//2),(500+BALL_SIZE//2,400+BALL_SIZE//2))
+        ex,ey,ew,eh=expand_platter_rect((bx,by,bw,bh),(0,0,1920,1032),scale=1.0)
+        self.assertEqual((ew,eh),(PLATTER_SIZE,PLATTER_SIZE))
+        self.assertLessEqual(ex+ew,1920-8)
+        self.assertLessEqual(ey+eh,1032-8)
+        # Collapsing an unmoved platter restores exact docked ball position without drift
+        rx,ry,rw,rh=collapse_platter_rect((ex,ey,ew,eh),{'x':bx,'y':by},(0,0,1920,1032),scale=1.0,moved=False)
+        self.assertEqual((rx,ry,rw,rh),(bx,by,BALL_SIZE,BALL_SIZE))
+        # Collapsing a dragged platter anchors ball right at the platter's new center
+        mx,my,mw,mh=collapse_platter_rect((400,300,PLATTER_SIZE,PLATTER_SIZE),{'x':bx,'y':by},(0,0,1920,1032),scale=1.0,moved=True)
+        self.assertEqual((mx,my,mw,mh),(400+(PLATTER_SIZE-BALL_SIZE)//2,300+(PLATTER_SIZE-BALL_SIZE)//2,BALL_SIZE,BALL_SIZE))
+        # Legacy panel anchor helper still works cleanly
+        px2,py2,pw2,ph2=expand_from_ball_rect((bx,by,bw,bh),(385,660),(0,0,1920,1032),margin=10)
+        self.assertEqual((pw2,ph2),(385,660))
+        self.assertEqual(px2+pw2,bx+bw)
+        self.assertEqual(py2+ph2,by+bh)
         # floatBallPos validation + Bridge shaded sync
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/'web-ui.json'
