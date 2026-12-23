@@ -374,6 +374,56 @@ class ReviewFixesTests(unittest.TestCase):
         finally:
             svc.close()
 
+    def test_relative_workload_uses_working_directories_without_exposing_paths(self):
+        from server_occupancy import classify_occupancy
+
+        # Same relative filename in each case. Only the synthetic working directory changes.
+        def classify(*, cwd='', parent_cwd='', keywords=''):
+            workload = {
+                'name': 'fdtd-engine-msmpi.exe', 'count': 12, 'mem_mb': 8192,
+                'cmd': '"C:/Program Files/FDTD/fdtd-engine-msmpi.exe" -t 2 case.fsp',
+                'parent_cmd': r'"C:\Program Files\Microsoft MPI\Bin\smpd.exe" -localonly',
+                'cwd': cwd, 'parent_cwd': parent_cwd, 'title': '',
+            }
+            result = classify_occupancy(
+                {'ok': True, 'cpu_percent': 60, 'workloads': [workload]},
+                extra_keywords=keywords,
+            )
+            self.assertNotIn('X:', json.dumps(result))
+            return result
+
+        mine = classify(cwd='X:\\alice\\CodexSimulations\\jobs\\example-job\\')
+        self.assertEqual(mine['status'], 'mine')
+        self.assertIn('Codex', mine['label'])
+        self.assertIn('FDTD ×12', mine['summary'])
+        self.assertIn('example-job', mine['summary'])
+
+        other = classify(parent_cwd='X:\\bob\\')
+        self.assertEqual(other['status'], 'other')
+        self.assertEqual(other['label'], '他人占用 · bob')
+
+        custom = classify(cwd=r'X:\alice\projects', keywords='alice')
+        self.assertEqual(custom['status'], 'mine')
+
+        unknown = classify()
+        self.assertEqual(unknown['status'], 'busy')
+        self.assertEqual(unknown['label'], '占用中 · 未知')
+
+    def test_working_directories_redact_sensitive_arguments(self):
+        import ssh_status_tray as tray
+
+        sanitized = tray.sanitize_metrics({
+            'ok': True,
+            'workloads': [{
+                'name': 'python.exe', 'cmd': 'py run.py',
+                'cwd': r'X:\demo\token=sample123',
+                'parent_cwd': r'X:\demo\--api-key=sample456',
+            }],
+        })
+        workload = sanitized['workloads'][0]
+        self.assertNotIn('sample123', workload['cwd'])
+        self.assertNotIn('sample456', workload['parent_cwd'])
+
     def test_server_occupancy_classification_and_privacy(self):
         from server_occupancy import classify_occupancy
         import ssh_status_tray as tray
@@ -484,9 +534,9 @@ class ReviewFixesTests(unittest.TestCase):
         self.assertEqual(unknown_busy['label'], '占用中 · 未知')
         self.assertEqual(unknown_busy['short'], '占用·未知')
 
-        # Ensure encoded PowerShell command stays comfortably below Windows cmd.exe 8191-char limit
-        encoded_metrics = tray.encode_ps_command(tray.build_metrics_script(720, 4))
-        self.assertLess(len(encoded_metrics), 7500)
+        # Ensure remote PowerShell command stays comfortably below Windows cmd.exe 8191-char limit
+        remote_cmd = tray.build_ps_remote_cmd(tray.build_metrics_script(720, 4))
+        self.assertLess(len(remote_cmd), 7500)
 
         # valid_metrics remains backwards-compatible with and without workloads
         base_metrics = {
@@ -1173,7 +1223,7 @@ class ReviewFixesTests(unittest.TestCase):
         # Remote PowerShell metrics script emits workloads_ok and stays within cmd.exe limit
         script = tray.build_metrics_script(720, 4)
         self.assertIn('workloads_ok=$wOk', script)
-        self.assertLess(len(tray.encode_ps_command(script)), 7500)
+        self.assertLess(len(tray.build_ps_remote_cmd(script)), 7500)
 
         # shadePins validation & decoupled style/theme/glass persistence
         with tempfile.TemporaryDirectory() as d:

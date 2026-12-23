@@ -317,8 +317,12 @@ class Collector:
             return False
         interval = cfg['metrics_interval_seconds']
         script = api.build_metrics_script(max(12, int(3600/interval)), max(1, interval-1))
-        encoded = api.encode_ps_command(script)
-        cmd = api._ssh_command(cfg, exe, f'powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {encoded}',
+        if hasattr(api, 'build_ps_remote_cmd'):
+            remote_cmd = api.build_ps_remote_cmd(script)
+        else:
+            encoded = api.encode_ps_command(script)
+            remote_cmd = f'powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {encoded}'
+        cmd = api._ssh_command(cfg, exe, remote_cmd,
                                cfg['metrics_timeout_seconds'])
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **api.subprocess_options())
         with self._process_lock:

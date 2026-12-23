@@ -445,6 +445,10 @@ def sanitize_metrics(metrics: dict | None) -> dict | None:
             entry["cmd"] = sanitize_workload_text(entry.get("cmd") or "")
         if "parent_cmd" in entry:
             entry["parent_cmd"] = sanitize_workload_text(entry.get("parent_cmd") or "")
+        if "cwd" in entry:
+            entry["cwd"] = sanitize_workload_text(entry.get("cwd") or "")
+        if "parent_cwd" in entry:
+            entry["parent_cwd"] = sanitize_workload_text(entry.get("parent_cwd") or "")
         clean_workloads.append(entry)
     clean["workloads"] = clean_workloads
     return clean
@@ -592,6 +596,8 @@ if($pc -le 0){$pc=$null}
 $tMb=[int]($os0.TotalVisibleMemorySize/1024);$boot=$os0.LastBootUpTime;$lw=@();$wOk=$false
 $sRe='^(fdtd|mode-|varfdtd|device-|charge-|heat-|dgtd-|feem-|comsol|cslaunch|ansys|hfss|hf3d|g3dmesher|comengine|maxwell|matlab|cst|python|mpiexec|hydra_pmi|julia|octave|lmp|vasp|gromacs)'
 $nRe='^(system|registry|memory compression|msmpeng|explorer|search|dwm|csrss|svchost|msedge|chrome|firefox|sunlogin|awesun|todesk|gameviewer|powershell|pwsh|conhost|sshd|ds bot|startmenu|phoneexperience|mspcmanager|taskmgr|ansyslmd|ansyscl|ansysli|lmgrd|hasplms)'
+$hasCwd=$false
+try{Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;using System.Text;public static class AgCwd{[DllImport("kernel32")]static extern IntPtr OpenProcess(int a,bool i,int p);[DllImport("kernel32")]static extern bool CloseHandle(IntPtr h);[DllImport("kernel32")]static extern bool ReadProcessMemory(IntPtr h,long a,byte[] b,int s,out int r);[DllImport("ntdll")]static extern int NtQueryInformationProcess(IntPtr h,int c,byte[] p,int s,out int r);public static string Get(int id){if(IntPtr.Size!=8)return "";var h=OpenProcess(1040,false,id);if(h==IntPtr.Zero)return "";try{var b=new byte[48];int r;if(NtQueryInformationProcess(h,0,b,48,out r)!=0)return "";if(!ReadProcessMemory(h,BitConverter.ToInt64(b,8)+32,b,8,out r)||r!=8)return "";long pp=BitConverter.ToInt64(b,0);if(pp==0||!ReadProcessMemory(h,pp+56,b,16,out r)||r!=16)return "";int l=BitConverter.ToUInt16(b,0);long s=BitConverter.ToInt64(b,8);if(l<2||l>4096||s==0)return "";var u=new byte[l];return ReadProcessMemory(h,s,u,l,out r)&&r==l?Encoding.Unicode.GetString(u):"";}catch{return "";}finally{CloseHandle(h);}}}';$hasCwd=$true}catch{}
 for($i=0;$i -lt __MAX__;$i++){
 $u=$null;$tm=$null;$aMb=$null;$cMb=$null
 $set=Get-Counter '\Processor Information(_Total)\% Processor Utility','\Processor Information(_Total)\% Processor Time','\Memory\Available MBytes','\Memory\Committed Bytes' -MaxSamples 1
@@ -605,8 +611,8 @@ if($i%2 -eq 0){try{
 $ps=@(Get-CimInstance Win32_Process);$bp=@{};foreach($x in $ps){$bp[[int]$x.ProcessId]=$x}
 $tt=@{};foreach($g in (Get-Process|Where-Object{$_.MainWindowTitle})){$tt[[int]$g.Id]="$($g.MainWindowTitle)"}
 $wm=@{}
-foreach($x in $ps){$id0=[int]$x.ProcessId;if($id0 -eq $PID){continue};$nm="$($x.Name)";if(!$nm){continue};$st=($nm -replace '\.exe$','').ToLower();if($st -match $nRe){continue};$mb=[math]::Round([double]$x.WorkingSetSize/1MB,1);if(!($st -match $sRe -or $mb -ge 512)){continue};$cs0=if($x.CommandLine){[string]$x.CommandLine}else{''};$pc0='';$pp=[int]$x.ParentProcessId;if($pp -and $bp[$pp] -and $bp[$pp].CommandLine){$pc0=[string]$bp[$pp].CommandLine};$ts=if($tt[$id0]){$tt[$id0]}else{''};$gk="$($nm.ToLower())|$(if($cs0.Length -gt 120){$cs0.Substring(0,120)}else{$cs0})";if(!$wm[$gk]){$wm[$gk]=@{name=$nm;count=1;mem_mb=$mb;cmd=if($cs0.Length -gt 240){$cs0.Substring(0,240)}else{$cs0};parent_cmd=if($pc0.Length -gt 240){$pc0.Substring(0,240)}else{$pc0};title=if($ts.Length -gt 120){$ts.Substring(0,120)}else{$ts}}}else{$e=$wm[$gk];$e.count+=1;$e.mem_mb=[math]::Round($e.mem_mb+$mb,1);if(!$e.title -and $ts){$e.title=if($ts.Length -gt 120){$ts.Substring(0,120)}else{$ts}}}}
-$lw=@($wm.Values|Sort-Object mem_mb -Descending|Select-Object -First 8);$wOk=$true
+foreach($x in $ps){$id0=[int]$x.ProcessId;if($id0 -eq $PID){continue};$nm="$($x.Name)";if(!$nm){continue};$st=($nm -replace '\.exe$','').ToLower();if($st -match $nRe){continue};$mb=[math]::Round([double]$x.WorkingSetSize/1MB,1);if(!($st -match $sRe -or $mb -ge 512)){continue};$cs0=if($x.CommandLine){[string]$x.CommandLine}else{''};$pc0='';$pp=[int]$x.ParentProcessId;if($pp -and $bp[$pp] -and $bp[$pp].CommandLine){$pc0=[string]$bp[$pp].CommandLine};$cw0=if($hasCwd){try{[AgCwd]::Get($id0)}catch{''}}else{''};$pcw0=if($hasCwd -and !$cw0 -and $pp){try{[AgCwd]::Get($pp)}catch{''}}else{''};$ts=if($tt[$id0]){$tt[$id0]}else{''};$gk="$($nm.ToLower())|$(if($cs0.Length -gt 120){$cs0.Substring(0,120)}else{$cs0})|$cw0";if(!$wm[$gk]){$wm[$gk]=@{name=$nm;count=1;mem_mb=$mb;cmd=if($cs0.Length -gt 240){$cs0.Substring(0,240)}else{$cs0};parent_cmd=if($pc0.Length -gt 240){$pc0.Substring(0,240)}else{$pc0};cwd=if($cw0.Length -gt 240){$cw0.Substring(0,240)}else{$cw0};parent_cwd=if($pcw0.Length -gt 240){$pcw0.Substring(0,240)}else{$pcw0};title=if($ts.Length -gt 120){$ts.Substring(0,120)}else{$ts}}}else{$e=$wm[$gk];$e.count+=1;$e.mem_mb=[math]::Round($e.mem_mb+$mb,1);if(!$e.cwd -and $cw0){$e.cwd=if($cw0.Length -gt 240){$cw0.Substring(0,240)}else{$cw0}};if(!$e.parent_cwd -and $pcw0){$e.parent_cwd=if($pcw0.Length -gt 240){$pcw0.Substring(0,240)}else{$pcw0}};if(!$e.title -and $ts){$e.title=if($ts.Length -gt 120){$ts.Substring(0,120)}else{$ts}}}}
+$lw=@($wm.Values|Sort-Object -Property @{Expression={[double]$_.mem_mb};Descending=$true}|Select-Object -First 8);$wOk=$true
 }catch{$lw=@();$wOk=$false}}
 @{ok=$true;host="$($os0.CSName)";cpu_percent=$u;cpu_utility=$u;cpu_time=$tm;cpu_source=$src;cores=$cores;physical_cores=$pc;logical_processors=$cores;mem_total_mb=$tMb;mem_used_mb=$uMb;mem_available_mb=$aMb;mem_committed_mb=$cMb;mem_percent=$mPct;uptime_hours=$up;workloads=@($lw);workloads_ok=$wOk}|ConvertTo-Json -Compress -Depth 4;[Console]::Out.Flush()
 if(__SLEEP__ -gt 0 -and $i -lt (__MAX__-1)){Start-Sleep -Seconds __SLEEP__}
@@ -635,6 +641,22 @@ def encode_ps_command(script: str) -> str:
         "$s=$r.ReadToEnd();$r.Dispose();&([scriptblock]::Create($s))"
     )
     return base64.b64encode(loader.encode("utf-16-le")).decode("ascii")
+
+
+def build_ps_remote_cmd(script: str) -> str:
+    """Build a cmd.exe-safe remote PowerShell invocation staying well below the 8191-char limit."""
+    direct = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    if len(direct) <= 7000:
+        return f"powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {direct}"
+    import gzip
+    gz_b64 = base64.b64encode(gzip.compress(script.encode("utf-8"), compresslevel=9)).decode("ascii")
+    # Single-pass gzip+base64 avoids UTF-16-LE double expansion; contains no cmd.exe metacharacters.
+    loader = (
+        f"iex((New-Object IO.StreamReader((New-Object IO.Compression.GzipStream("
+        f"(New-Object IO.MemoryStream(,[Convert]::FromBase64String('{gz_b64}'))),"
+        f"[IO.Compression.CompressionMode]0)),[Text.Encoding]::UTF8)).ReadToEnd())"
+    )
+    return f'powershell -NoProfile -ExecutionPolicy Bypass -Command "{loader}"'
 
 
 def _extract_json(text: str):
@@ -703,8 +725,7 @@ def metrics_check(cfg: dict, ssh_exe: str | None = None, timeout: float | None =
         return base
 
     timeout = timeout or cfg.get("metrics_timeout_seconds", 25)
-    encoded = encode_ps_command(build_metrics_script(1))
-    remote_cmd = f"powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {encoded}"
+    remote_cmd = build_ps_remote_cmd(build_metrics_script(1))
     rc, ms, out, err, failure = _run_ssh(cfg, ssh_exe, remote_cmd, timeout)
     base["ms"] = ms
     if rc is None:

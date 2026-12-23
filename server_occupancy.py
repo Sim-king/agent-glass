@@ -231,6 +231,12 @@ def _format_mem(mem_mb: float) -> str:
     return f"{int(round(mem_mb))} MB"
 
 
+def _workload_text(item: dict[str, Any]) -> str:
+    return " ".join(
+        str(item.get(k) or "") for k in ("cmd", "parent_cmd", "cwd", "parent_cwd", "title")
+    )
+
+
 def _workload_summary(item: dict[str, Any], owner: str, source: str = "") -> str:
     app = _friendly_app(str(item.get("name") or ""))
     count = int(item.get("count") or 1)
@@ -239,10 +245,7 @@ def _workload_summary(item: dict[str, Any], owner: str, source: str = "") -> str
     if mem_mb >= 64:
         parts.append(_format_mem(mem_mb))
     if owner == "mine":
-        combined = " ".join(
-            str(item.get(k) or "") for k in ("cmd", "parent_cmd", "title")
-        )
-        hint = _extract_my_job_hint(combined)
+        hint = _extract_my_job_hint(_workload_text(item))
         if hint:
             parts.append(hint)
     elif owner == "other":
@@ -308,7 +311,7 @@ def classify_occupancy(
         if _DAEMON_NOISE_RE.match(stem):
             continue
         mem_mb = float(item.get("mem_mb") or 0)
-        combined = " ".join(str(item.get(k) or "") for k in ("cmd", "parent_cmd", "title"))
+        combined = _workload_text(item)
         is_engine = bool(_COMPUTE_ENGINE_RE.match(stem))
         is_solver = bool(_KNOWN_SOLVER_RE.match(stem))
         if is_engine or mem_mb >= 512:
@@ -353,7 +356,7 @@ def classify_occupancy(
     extra_list = _parse_extra_keywords(extra_keywords)
     classified: list[tuple[dict[str, Any], str, str]] = []
     for item in active:
-        combined = " ".join(str(item.get(k) or "") for k in ("cmd", "parent_cmd", "title"))
+        combined = _workload_text(item)
         is_mine, source = _match_mine(combined, extra_list)
         if is_mine:
             classified.append((item, "mine", source))
