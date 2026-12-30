@@ -22,6 +22,8 @@ let windowMode='main',popoverTab='agent',popShowAll={agent:false,quotas:false,us
 let popFilter={usage:'',ssh:''},lockedTrendDay=null,selectedHmDay=null,floatShaded=false,lowestQuotaProvider=null;
 let last={},disconnected=false,miniFitTimer=null,pollTimer=null,hostVisible=true;
 let modalKind=null,draggingOpacity=false,sshPending=false,donutMaskSeq=0;
+const diskCheckingIds=new Set();
+let diskCheckAllPending=false;
 let manualRefreshPending=false,wasRefreshing=false,refreshDoneTimer=null;
 
 function setKpiValue(node,text){
@@ -516,9 +518,11 @@ function renderPlatterDetailCard(kind,data,force=false){
     stPill.dataset.tone=isAck?'muted':unacked?'danger':warn?'warn':(srv.occupancy?.status==='other'?'warn':'ok');
     top.append(el('strong','pcard-name',srv.name),stPill);
     item.append(top);
-    const metaParts=isAck?['已确认断线 · 上线自动恢复']:ok?[srv.cpu,srv.memory,srv.available].filter(x=>x&&!x.endsWith('—')):[srv.state];
+    const metaParts=isAck?['已确认断线 · 上线自动恢复']:ok?[srv.cpu,srv.memory,srv.disk_worst?`${srv.disk_worst.drive} 剩 ${srv.disk_worst.free_text}`:srv.available].filter(x=>x&&!x.endsWith('—')):[srv.state];
     const bot=el('div','pcard-srv-bot');
-    bot.append(el('span','pcard-subline',metaParts.join(' · ')||'—'));
+    const subEl=el('span','pcard-subline',metaParts.join(' · ')||'—');
+    if(srv.disk_summary)subEl.title=(ok?[srv.cpu,srv.memory,srv.available].filter(Boolean).join(' · ')+' · ':'')+'磁盘 '+srv.disk_summary;
+    bot.append(subEl);
     if(unacked){
      const b=el('button','pcard-act primary','已知晓');b.type='button';
      b.onclick=e=>{e.stopPropagation();ackOfflineServers([srv.id]);};
@@ -2230,6 +2234,13 @@ function renderSshTab(data,card){
       const kv1=el('div','pop-kv');kv1.append(el('span','',acked?`${s.state}（已确认省略）`:s.state),el('strong','',s.latency||'—'));
       const kv2=el('div','pop-kv');kv2.append(el('span','',[s.cpu,s.memory,s.available].filter(Boolean).join(' · ')||'—'),el('strong',''));
       detail.append(kv1,kv2);
+      if(Array.isArray(s.disks)&&s.disks.length){
+       const kvDisk=el('div','pop-kv');
+       const dVal=el('strong','pop-kv-pct '+(s.disk_level||'ok'),s.disk_summary);
+       dVal.title=s.disks.map(d=>`${d.drive} 剩 ${d.free_text} / ${d.total_text}（已用 ${d.used_percent}%）`).join('\n');
+       kvDisk.append(el('span','','磁盘剩余'),dVal);
+       detail.append(kvDisk);
+      }
       if(occ.label){
        const kvOcc=el('div','pop-kv');kvOcc.append(el('span','','占用状态'),el('strong','',occ.label));
        detail.append(kvOcc);
@@ -2252,11 +2263,14 @@ function renderSshTab(data,card){
        copyBtn.onclick=()=>copyText(s.connect_cmd,'已复制：'+s.connect_cmd);
        acts.append(copyBtn);
       }
+      const diskBtn=el('button','mini-btn',diskCheckingIds.has(s.id)?'检查中…':'查磁盘');diskBtn.type='button';
+      diskBtn.disabled=diskCheckingIds.has(s.id);
+      diskBtn.onclick=()=>checkServerDisk(s);
       const checkBtn=el('button','mini-btn','重测');checkBtn.type='button';
       checkBtn.onclick=async()=>{const res=await call('ssh_check',{id:s.id});if(res){toast(`正在检测 ${s.name}…`,'info');poll();}};
       const editBtn=el('button','mini-btn','编辑');editBtn.type='button';
       editBtn.onclick=()=>openSshEdit(s.id);
-      acts.append(checkBtn,editBtn);
+      acts.append(diskBtn,checkBtn,editBtn);
       detail.append(acts);
      }
     }));
@@ -3294,6 +3308,78 @@ function makeResMetric(text){
  return box;
 }
 
+function makeDiskGrid(disks){
+ if(!Array.isArray(disks)||!disks.length)return null;
+ const grid=el('div','disk-grid');
+ for(const d of disks){
+  const item=el('div','disk-item');
+  const lvl=d.level==='danger'||d.level==='warn'?d.level:'ok';
+  item.dataset.level=lvl;
+  item.title=`${d.drive} 盘 · 剩余 ${d.free_text} / 总计 ${d.total_text}（已用 ${d.used_percent}%）`;
+  const head=el('div','disk-item-head');
+  const freeEl=el('span','disk-free','剩 '+d.free_text);
+  freeEl.dataset.level=lvl;
+  head.append(el('span','disk-drive',d.drive),freeEl,el('span','disk-pct',d.used_percent+'%'));
+  const bar=el('div','res-bar'),fill=el('span');
+  fill.style.width=Math.max(0,Math.min(100,Number(d.used_percent)||0))+'%';
+  fill.dataset.level=lvl;
+  bar.append(fill);
+  item.append(head,bar);
+  grid.append(item);
+ }
+ return grid;
+}
+function syncDiskUiNow(){
+ last.ssh=null;last.pop_view=null;last.modal_servers=null;
+ if(state){
+  renderSSH(state.ssh||[]);
+  if(windowMode==='popover')renderPopView(state);
+  if(platterCardOpen&&platterCardKind==='ssh')renderPlatterDetailCard('ssh',state,true);
+  if($('#modal').open&&modalKind==='servers')renderServersModalBody();
+ }
+}
+async function checkServerDisk(server,{silent=false}={}){
+ if(!server?.id||diskCheckingIds.has(server.id))return null;
+ diskCheckingIds.add(server.id);
+ syncDiskUiNow();
+ try{
+  const res=await call('ssh_disk_check',{id:server.id});
+  if(res?.ok){
+   const target=state?.ssh?.find(x=>x.id===server.id);
+   if(target){
+    target.disks=res.disks||[];
+    target.disk_summary=res.disk_summary||'';
+    target.disk_level=res.disk_level||'';
+    target.disk_worst=res.disk_worst||null;
+    target.disk_checked_ts=res.timestamp||Date.now()/1000;
+   }
+   if(!silent){
+    toast(res.disk_summary?`${server.name} 磁盘：${res.disk_summary}`:`${server.name} 未读取到固定磁盘`,res.disk_level==='danger'?'warn':'ok');
+   }
+   poll();
+   return res;
+  }
+  return null;
+ }finally{
+  diskCheckingIds.delete(server.id);
+  syncDiskUiNow();
+ }
+}
+async function checkAllServersDisk(){
+ const list=(state?.ssh||[]).filter(s=>s.state!=='待配置');
+ if(!list.length||diskCheckAllPending)return;
+ diskCheckAllPending=true;
+ syncDiskUiNow();
+ try{
+  const results=await Promise.all(list.map(s=>checkServerDisk(s,{silent:true})));
+  const okCnt=results.filter(Boolean).length;
+  if(okCnt)toast(`已完成 ${okCnt}/${list.length} 台服务器剩余磁盘检查`,okCnt===list.length?'ok':'info');
+ }finally{
+  diskCheckAllPending=false;
+  syncDiskUiNow();
+ }
+}
+
 let revealedServer=null,restoreServerButton=null;
 function revealServer(id){
  revealedServer=prefs.server&&prefs.server!=='all'&&prefs.server!==id?id:null;
@@ -3410,11 +3496,13 @@ function renderSSH(servers){
     set(occPill.querySelector('.occ-full'),'');set(occPill.querySelector('.occ-short'),'');
     set(taskLine,acked?'已确认断线 · 上线后自动恢复提醒':ok?[server.cpu,server.memory].filter(Boolean).join(' · '):(server.available||'连接不可用，采集暂停'));
    }
-   const encoded=JSON.stringify({s:server,a:acked,u:unackedOff});
+   const checkingDisk=diskCheckingIds.has(server.id);
+   const encoded=JSON.stringify({s:server,a:acked,u:unackedOff,d:checkingDisk});
    if(row.dataset.rendered!==encoded){
     row.dataset.rendered=encoded;
     const resources=el('div','resources');
     resources.append(makeResMetric(server.cpu),makeResMetric(server.memory),makeResMetric(server.available));
+    const diskGrid=makeDiskGrid(server.disks);
     const children=[el('div','latency',server.latency)];
     const trend=latencyTrend(server);if(trend)children.push(trend);
     if(occData.summary){
@@ -3432,7 +3520,9 @@ function renderSSH(servers){
      updEl.dataset.freshPrefix='更新 ';
      updEl.dataset.freshSuffix=' · '+String(server.updated||'').replace(/^更新\s*/,'');
     }
-    children.push(resources,el('div','target',server.target),updEl);
+    children.push(resources);
+    if(diskGrid)children.push(diskGrid);
+    children.push(el('div','target',server.target),updEl);
     const actRow=el('div','server-actions');
     if(unackedOff){
      const ackBtn=el('button','mini-btn primary','已知晓 · 省略');ackBtn.type='button';
@@ -3450,6 +3540,10 @@ function renderSSH(servers){
      copyBtn.onclick=()=>copyText(server.connect_cmd,'已复制：'+server.connect_cmd);
      actRow.append(copyBtn);
     }
+    const diskBtn=el('button','mini-btn',checkingDisk?'检查中…':'查磁盘');diskBtn.type='button';
+    diskBtn.disabled=checkingDisk;
+    diskBtn.title='立即通过 SSH 检查远端各磁盘剩余空间';
+    diskBtn.onclick=()=>checkServerDisk(server);
     const recheckBtn=el('button','mini-btn','重测此机');recheckBtn.type='button';
     recheckBtn.onclick=async()=>{
      const res=await call('ssh_check',{id:server.id});
@@ -3457,13 +3551,13 @@ function renderSSH(servers){
     };
     const editBtn=el('button','mini-btn','编辑');editBtn.type='button';
     editBtn.onclick=()=>openSshEdit(server.id);
-    actRow.append(recheckBtn,editBtn);
+    actRow.append(diskBtn,recheckBtn,editBtn);
     children.push(actRow);
     details.replaceChildren(...children);
    }
   }
  }
- if($('#modal').open&&modalKind==='servers'&&isChanged('modal_servers',servers.map(s=>[s.id,s.name,s.target]))){
+ if($('#modal').open&&modalKind==='servers'&&isChanged('modal_servers',servers.map(s=>[s.id,s.name,s.target,s.state,s.disk_summary,diskCheckingIds.has(s.id),diskCheckAllPending]))){
   renderServersModalBody();
  }
 }
@@ -3796,20 +3890,61 @@ async function showCredentialsModal(){
  modal('额度连接设置',box,'credentials');
 }
 function buildServersContent(){
- const box=el('div');
- for(const server of state?.ssh||[]){
-  const row=el('div','setting-row'),label=el('span','',server.name);
+ const box=el('div','server-mgr');
+ const servers=state?.ssh||[];
+ for(const server of servers){
+  const row=el('div','setting-row server-mgr-row'),label=el('span','server-mgr-info');
+  const titleLine=el('div','server-mgr-title');
+  const dot=el('i','mgr-dot');
+  const ok=isServerOk(server),warn=isServerWarn(server);
+  dot.dataset.health=server.health||(ok?'ok':warn?'warn':'danger');
+  const stateTag=el('span','server-mgr-state',server.state==='连接正常'?'在线':server.state);
+  stateTag.dataset.health=dot.dataset.health;
+  titleLine.append(dot,el('strong','',server.name),stateTag);
+  label.append(titleLine);
   if(server.target)label.append(el('small','',server.target));
-  const button=el('button','pill','编辑');button.type='button';button.onclick=()=>openSshEdit(server.id);
-  row.append(label,button);box.append(row);
+  const diskWrap=el('div','server-mgr-disks');
+  const checking=diskCheckingIds.has(server.id);
+  if(Array.isArray(server.disks)&&server.disks.length){
+   for(const d of server.disks){
+    const chip=el('span','disk-chip');
+    const lvl=d.level==='danger'||d.level==='warn'?d.level:'ok';
+    chip.dataset.level=lvl;
+    chip.title=`${d.drive} 盘 · 剩余 ${d.free_text} / 总计 ${d.total_text}（已用 ${d.used_percent}%）`;
+    chip.append(el('i'),document.createTextNode(`${d.drive} 剩 ${d.free_text} · ${d.used_percent}%`));
+    diskWrap.append(chip);
+   }
+  }else if(checking){
+   diskWrap.append(el('span','server-mgr-hint','正在检查磁盘空间…'));
+  }else{
+   diskWrap.append(el('span','server-mgr-hint',isServerOnline(server)?'点击右侧「查磁盘」立即检测':'离线或尚未读取磁盘'));
+  }
+  label.append(diskWrap);
+  const actions=el('div','server-mgr-actions');
+  const diskBtn=el('button','pill',checking?'检查中…':'查磁盘');diskBtn.type='button';
+  diskBtn.disabled=checking||server.state==='待配置';
+  diskBtn.title='通过 SSH 实时检查该服务器剩余磁盘空间';
+  diskBtn.onclick=()=>checkServerDisk(server);
+  const editBtn=el('button','pill','编辑');editBtn.type='button';editBtn.onclick=()=>openSshEdit(server.id);
+  actions.append(diskBtn,editBtn);
+  row.append(label,actions);box.append(row);
  }
- if(!(state?.ssh||[]).length)box.append(el('p','muted','尚未配置服务器，点击下方按钮添加。'));
- const add=el('button','pill primary-pill','添加服务器');add.type='button';add.style.marginTop='14px';add.onclick=()=>openSshEdit('new');
- box.append(add);
+ if(!servers.length)box.append(el('p','muted','尚未配置服务器，点击下方按钮添加。'));
+ const foot=el('div','form-actions');
+ if(servers.length){
+  const allBtn=el('button','pill',diskCheckAllPending?'检查中…':'检查全部磁盘');allBtn.type='button';
+  allBtn.disabled=diskCheckAllPending;
+  allBtn.onclick=checkAllServersDisk;
+  foot.append(allBtn);
+ }
+ foot.append(el('span','spacer'));
+ const add=el('button','pill primary-pill','添加服务器');add.type='button';add.onclick=()=>openSshEdit('new');
+ foot.append(add);
+ box.append(foot);
  return box;
 }
 function renderServersModalBody(){$('#modal-body').replaceChildren(buildServersContent());}
-function showServers(){last.modal_servers=JSON.stringify((state?.ssh||[]).map(s=>[s.id,s.name,s.target]));modal('服务器管理',buildServersContent(),'servers');}
+function showServers(){last.modal_servers=JSON.stringify((state?.ssh||[]).map(s=>[s.id,s.name,s.target,s.state,s.disk_summary,diskCheckingIds.has(s.id),diskCheckAllPending]));modal('服务器管理',buildServersContent(),'servers');}
 
 function makeToggleRow(title,subtitle,checked,onChange,disabled=false){
  const row=el('div','setting-row'),label=el('span','',title);
@@ -4498,6 +4633,8 @@ window.workbench={get ready(){return ready;},get tokensReady(){return ready&&sta
  const moodAfterAck=computeWangMood(fakeData).mood;
  prefs.ackOfflineSsh=saved.ackOfflineSsh||[];
  const ackOfflineOk=(moodBeforeAck==='alert'&&moodAfterAck==='chill');
+ const sampleDiskGrid=makeDiskGrid([{drive:'C:',free_text:'124 GB',total_text:'476 GB',used_percent:74,level:'ok'},{drive:'E:',free_text:'15.2 GB',total_text:'2.00 TB',used_percent:96,level:'danger'}]);
+ const diskUiOk=Boolean(sampleDiskGrid&&sampleDiskGrid.querySelectorAll('.disk-item').length===2&&sampleDiskGrid.querySelectorAll('.res-bar span').length===2);
  const wangRect=$('#wang-mascot')?.getBoundingClientRect();
  return {ready,mode:windowMode,section_count:Object.keys(sections).length,fold_roundtrip:folds.every(Boolean),compact_summaries:Boolean(compact),
   mode_roundtrip:popTabs===4&&popRows>0&&floatPlatterOk&&floatBallOk,
@@ -4513,5 +4650,6 @@ window.workbench={get ready(){return ready;},get tokensReady(){return ready&&sta
   orbital_pods:document.querySelectorAll('#orb-pods .orb-pod').length,
   platter_card:platterCardOk,
   ack_offline_ssh:ackOfflineOk,
+  disk_ui:diskUiOk,
   liquid_filters:document.querySelectorAll('#lg-defs filter').length,theme:prefs.theme,viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio},errors:Object.keys(state?.errors||{})};
 }};

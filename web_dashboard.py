@@ -403,13 +403,13 @@ class Bridge:
             if not set_window_fit(self._window,height):
                 self._window.resize(self._window.width,height)
             return True
-        if command not in ('refresh','settings','ssh_edit','credentials_status','save_credentials','ssh_get','ssh_save','ssh_remove','ssh_check'):
+        if command not in ('refresh','settings','ssh_edit','credentials_status','save_credentials','ssh_get','ssh_save','ssh_remove','ssh_check','ssh_disk_check'):
             raise ValueError('未知操作')
         if command=='refresh':
             if set(args)-{'source'}:raise ValueError('无效刷新参数')
             if 'source' in args and args['source'] is not None and args['source'] not in ('codex','opencode','deepseek','antigravity_quota','tokens'):
                 raise ValueError('不支持的刷新来源')
-        if command=='ssh_check':
+        if command in ('ssh_check','ssh_disk_check'):
             if set(args)!={'id'} or not isinstance(args.get('id'),str) or not args['id']:
                 raise ValueError('无效服务器参数')
         if command in ('settings','ssh_edit') and 'theme' not in args:

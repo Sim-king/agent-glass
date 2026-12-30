@@ -441,3 +441,63 @@ class GuiOptimizationTests(unittest.TestCase):
                         with self.assertRaises(ValueError):bridge.action('prefs',{'ackOfflineSsh':bad})
                 path.write_text('{"ackOfflineSsh":["ok",123,"","ok"]}')
                 self.assertEqual(load_prefs()['ackOfflineSsh'],['ok'])
+
+    def test_ssh_disk_normalization_and_check_action(self):
+        import ssh_status_tray as ssh_api
+        from headless_backend import normalize_disks,summarize_disks
+        # Handles PS 5.1 single-object dict, TB formatting, severity levels, and filters malformed entries
+        single=normalize_disks({'drive':'C:','free_gb':14.8,'total_gb':500.0,'used_percent':97})
+        self.assertEqual(len(single),1)
+        self.assertEqual((single[0]['drive'],single[0]['free_text'],single[0]['level']),('C:','14.8 GB','danger'))
+        multi=normalize_disks([
+            {'drive':'C:','free_gb':124.4,'total_gb':476.0,'used_percent':74},
+            {'drive':'E:','free_gb':1454.1,'total_gb':3726.0,'used_percent':61},
+            {'drive':'D:','free_gb':45.0,'total_gb':500.0},
+            {'drive':'C:','free_gb':99.0,'total_gb':500.0},  # duplicate ignored
+            {'drive':'X:','free_gb':float('nan'),'total_gb':100.0},
+        ])
+        self.assertEqual([d['drive'] for d in multi],['C:','E:','D:'])
+        self.assertEqual(multi[1]['free_text'],'1.42 TB')
+        self.assertEqual(multi[2]['level'],'warn')
+        summary,level,worst=summarize_disks(multi)
+        self.assertIn('C: 剩 124 GB',summary)
+        self.assertIn('E: 剩 1.42 TB',summary)
+        self.assertEqual(level,'warn')
+        self.assertEqual(worst['drive'],'D:')
+
+        # ssh_api.disk_check parses single-dict JSON cleanly
+        cfg=ssh_api.normalize_config({'display_name':'SimA','host':'10.0.0.1','user':'alice'})
+        with patch.object(ssh_api,'find_ssh_exe',return_value='ssh.exe'), \
+             patch.object(ssh_api,'_run_ssh',return_value=(0,42,'{"ok":true,"disks":{"drive":"E:","free_gb":820.5,"total_gb":2048.0,"used_percent":60}}','','')):
+            checked=ssh_api.disk_check(cfg)
+        self.assertTrue(checked['ok'])
+        self.assertEqual(len(checked['disks']),1)
+        self.assertEqual(checked['disks'][0]['drive'],'E:')
+
+        # HeadlessService ssh_disk_check caches result into snapshot and blocks preview mode
+        from types import SimpleNamespace as NS
+        api=MagicMock()
+        api.cache_matches.return_value=True
+        api.read_state.return_value={'timestamp':1e12,'state':'ok','ssh_ok':True,'metrics':{}}
+        api.disk_check.return_value={'ok':True,'timestamp':1e12+10,'ms':35,'disks':[{'drive':'C:','free_gb':120.0,'total_gb':480.0,'used_percent':75}]}
+        profile=NS(id='srv-a',cfg=cfg,api=api,configured=True,backend=NS(_track_proc=None,_balloon_queue=None))
+        svc=HeadlessService(start_collectors=False,configure_config=False,readers={})
+        try:
+            svc._profiles=NS(profiles=[profile])
+            res=svc.dispatch('ssh_disk_check',{'id':'srv-a'})
+            self.assertTrue(res['ok'])
+            self.assertEqual(res['disk_summary'],'C: 剩 120 GB')
+            snap=svc.snapshot()
+            self.assertEqual(snap['ssh'][0]['disks'][0]['drive'],'C:')
+            self.assertEqual(snap['ssh'][0]['disk_level'],'ok')
+        finally:
+            svc._profiles=None
+            svc.close()
+
+        # Bridge validates ssh_disk_check arguments strictly
+        backend=MagicMock();bridge=Bridge(backend)
+        bridge.action('ssh_disk_check',{'id':'srv-a'})
+        backend.call.assert_called_with('ssh_disk_check',{'id':'srv-a'})
+        for bad in ({},{'id':''},{'id':123},{'id':'srv-a','extra':1}):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):bridge.action('ssh_disk_check',bad)

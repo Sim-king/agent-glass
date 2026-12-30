@@ -142,7 +142,73 @@ def _ssh_health(state_text: str) -> str:
     return 'danger'
 
 
-def _format_ssh_row(profile: Any) -> dict[str, Any]:
+def _fmt_disk_gb(gb: float) -> str:
+    if gb >= 1024.0:
+        tb = gb / 1024.0
+        return f'{tb:.1f} TB' if tb >= 10.0 else f'{tb:.2f} TB'
+    return f'{gb:.0f} GB' if gb >= 100.0 else f'{gb:.1f} GB'
+
+
+def normalize_disks(raw_disks) -> list[dict[str, Any]]:
+    """Validate and format remote logical disk entries into display-ready records."""
+    if isinstance(raw_disks, dict):
+        items = [raw_disks]
+    elif isinstance(raw_disks, list):
+        items = raw_disks
+    else:
+        return []
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        drive = str(item.get('drive') or '').strip()
+        if not drive or len(drive) > 16 or drive in seen:
+            continue
+        raw_total = item.get('total_gb')
+        raw_free = item.get('free_gb')
+        if not (_finite_number(raw_total) and _finite_number(raw_free)):
+            continue
+        total_gb = float(raw_total)
+        free_gb = float(raw_free)
+        if total_gb <= 0:
+            continue
+        free_gb = max(0.0, min(total_gb, free_gb))
+        raw_pct = item.get('used_percent')
+        if _finite_number(raw_pct) and 0 <= float(raw_pct) <= 100:
+            used_pct = int(round(float(raw_pct)))
+        else:
+            used_pct = int(round(((total_gb - free_gb) / total_gb) * 100.0))
+        used_pct = max(0, min(100, used_pct))
+        level = 'danger' if (free_gb < 20.0 or used_pct >= 92) else 'warn' if (free_gb < 60.0 or used_pct >= 85) else 'ok'
+        seen.add(drive)
+        result.append({
+            'drive': drive,
+            'free_gb': round(free_gb, 1),
+            'total_gb': round(total_gb, 1),
+            'used_percent': used_pct,
+            'free_text': _fmt_disk_gb(free_gb),
+            'total_text': _fmt_disk_gb(total_gb),
+            'level': level,
+        })
+        if len(result) >= 8:
+            break
+    return result
+
+
+def summarize_disks(disks: list[dict[str, Any]]) -> tuple[str, str, dict[str, Any] | None]:
+    if not disks:
+        return '', '', None
+    summary = ' · '.join(f"{d['drive']} 剩 {d['free_text']}" for d in disks[:4])
+    if len(disks) > 4:
+        summary += f' 等 {len(disks)} 盘'
+    rank = {'ok': 0, 'warn': 1, 'danger': 2}
+    level = max((d['level'] for d in disks), key=lambda lv: rank.get(lv, 0))
+    worst = max(disks, key=lambda d: (rank.get(d['level'], 0), d['used_percent'], -d['free_gb']))
+    return summary, level, worst
+
+
+def _format_ssh_row(profile: Any, *, disk_override: dict[str, Any] | None = None) -> dict[str, Any]:
     cfg, source = profile.cfg, profile.api
     configured = getattr(profile, 'configured', True) is not False
     result = source.read_state() if configured else None
@@ -230,6 +296,17 @@ def _format_ssh_row(profile: Any) -> dict[str, Any]:
         cpu_percent=metrics.get('cpu_percent') if valid else None,
         extra_keywords=str(cfg.get('my_keywords') or ''),
     )
+    stream_disks = normalize_disks(metrics.get('disks')) if valid and isinstance(metrics, dict) else []
+    stream_ts = float(metrics.get('timestamp') or 0) if valid and isinstance(metrics, dict) and _finite_number(metrics.get('timestamp')) else 0.0
+    ov_disks = normalize_disks(disk_override.get('disks')) if isinstance(disk_override, dict) else []
+    ov_ts = float(disk_override.get('timestamp') or 0) if isinstance(disk_override, dict) and _finite_number(disk_override.get('timestamp')) else 0.0
+    if ov_disks and (ov_ts >= stream_ts or not stream_disks):
+        disks = ov_disks
+        disk_checked_ts = ov_ts if ov_ts > 0 else None
+    else:
+        disks = stream_disks
+        disk_checked_ts = stream_ts if (stream_disks and stream_ts > 0) else None
+    disk_summary, disk_level, disk_worst = summarize_disks(disks)
     return {
         'id': profile.id,
         'name': cfg['display_name'],
@@ -239,6 +316,11 @@ def _format_ssh_row(profile: Any) -> dict[str, Any]:
         'memory': memory,
         'available': available,
         'available_gb': available_gb,
+        'disks': disks,
+        'disk_summary': disk_summary,
+        'disk_level': disk_level,
+        'disk_worst': disk_worst,
+        'disk_checked_ts': disk_checked_ts,
         'target': target if configured else '请编辑服务器连接',
         'connect_cmd': connect_cmd if configured else '',
         'updated': updated,
@@ -601,6 +683,7 @@ class HeadlessService:
         self._cadence_changed = threading.Event()
         self._profiles = None
         self._ssh_api = None
+        self._disk_cache: dict[str, dict[str, Any]] = {}
         self._init_ssh(ssh_directory, start_collectors and not self._preview)
         self._scheduler: threading.Thread | None = None
         if start_collectors:
@@ -1081,8 +1164,10 @@ class HeadlessService:
         unknown = 0
         login_warnings = 0
         if self._profiles:
+            with self._lock:
+                disk_cache = dict(self._disk_cache)
             for profile in list(self._profiles.profiles):
-                row = _format_ssh_row(profile)
+                row = _format_ssh_row(profile, disk_override=disk_cache.get(profile.id))
                 ssh.append(row)
                 st = row['state']
                 online = row['online']
@@ -1191,6 +1276,46 @@ class HeadlessService:
                 raise ValueError('请先编辑并保存服务器连接')
             profile.backend.request_check()
             return {'accepted': True, 'id': profile.id}
+        if command == 'ssh_disk_check':
+            if self._preview:
+                raise ValueError('预览模式不会连接服务器')
+            if not self._profiles:
+                raise ValueError('SSH 管理不可用')
+            if set(args) - {'id'}:
+                raise ValueError('无效磁盘检测参数')
+            profile_id = args.get('id')
+            profile = (
+                next((p for p in self._profiles.profiles if p.id == profile_id), None)
+                if isinstance(profile_id, str)
+                else None
+            )
+            if profile is None:
+                raise ValueError('服务器不存在')
+            if getattr(profile, 'configured', True) is False:
+                raise ValueError('请先编辑并保存服务器连接')
+            reg = getattr(profile.backend, '_track_proc', None)
+            try:
+                res = profile.api.disk_check(profile.cfg, register_proc=reg)
+            except TypeError:
+                res = profile.api.disk_check(profile.cfg)
+            if not isinstance(res, dict) or not res.get('ok'):
+                raise ValueError(str((res or {}).get('error') or '磁盘查询失败'))
+            disks = normalize_disks(res.get('disks'))
+            summary, level, worst = summarize_disks(disks)
+            checked_ts = float(res.get('timestamp') or time.time())
+            with self._lock:
+                self._disk_cache[profile.id] = {'disks': disks, 'timestamp': checked_ts}
+            return {
+                'ok': True,
+                'id': profile.id,
+                'name': profile.cfg.get('display_name', profile.id),
+                'disks': disks,
+                'disk_summary': summary,
+                'disk_level': level,
+                'disk_worst': worst,
+                'ms': res.get('ms', 0),
+                'timestamp': checked_ts,
+            }
         if command == 'visibility':
             if set(args) != {'visible'}:
                 raise ValueError('无效可见性参数')

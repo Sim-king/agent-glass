@@ -5160,3 +5160,174 @@ button.hm-cell:not(:disabled):active { transform: scale(1.06); }
 :root[data-theme=light] .pcard-foot {
   border-top-color: rgba(15, 23, 42, .08);
 }
+
+/* ============================================================================
+ * Remote Disk Space Indicators (Unified across SSH Card, Server Manager Modal,
+ * Default / Aurora / Bento Styles & Light / Dark Themes)
+ * ============================================================================ */
+.disk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 6px 8px;
+  margin: 6px 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+.disk-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 8px 6px;
+  border-radius: 8px;
+  background: var(--hover);
+  border: 1px solid var(--line);
+  min-width: 0;
+  transition: background .15s ease, border-color .15s ease;
+}
+.disk-item[data-level="warn"] {
+  border-color: color-mix(in srgb, var(--amber) 36%, var(--line));
+}
+.disk-item[data-level="danger"] {
+  border-color: color-mix(in srgb, var(--red) 44%, var(--line));
+  background: color-mix(in srgb, var(--red-soft) 45%, var(--hover));
+}
+:root[data-style=bento] .disk-item {
+  border-radius: 10px;
+  border-color: transparent;
+  background: var(--raised);
+}
+:root[data-style=aurora] .disk-item {
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .055);
+  border-color: rgba(255, 255, 255, .14);
+}
+:root[data-style=aurora][data-theme=light] .disk-item {
+  background: rgba(255, 255, 255, .52);
+  border-color: rgba(15, 23, 42, .08);
+}
+.disk-item-head {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.25;
+}
+.disk-drive {
+  flex: none;
+  font-weight: 700;
+  font-size: 11px;
+  color: var(--fg);
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--raised);
+}
+.disk-free {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--secondary);
+}
+.disk-free[data-level="warn"] { color: var(--amber); }
+.disk-free[data-level="danger"] { color: var(--red); }
+.disk-pct {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+/* Server Management Modal: Disk Chips & Unified Row Controls */
+.server-mgr-row {
+  align-items: flex-start;
+  gap: 12px;
+}
+.server-mgr-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.server-mgr-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.server-mgr-title strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mgr-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--green);
+}
+.mgr-dot[data-health="warn"] { background: var(--amber); }
+.mgr-dot[data-health="danger"] { background: var(--red); }
+.mgr-dot[data-health="unknown"] { background: var(--muted); }
+.server-mgr-state {
+  font-size: 11px;
+  color: var(--green);
+  flex: none;
+}
+.server-mgr-state[data-health="warn"] { color: var(--amber); }
+.server-mgr-state[data-health="danger"] { color: var(--red); }
+.server-mgr-state[data-health="unknown"] { color: var(--muted); }
+.server-mgr-disks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+.server-mgr-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+.disk-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.disk-chip i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--green);
+}
+.disk-chip[data-level="warn"] {
+  color: var(--amber);
+  border-color: color-mix(in srgb, var(--amber) 36%, var(--line));
+}
+.disk-chip[data-level="warn"] i { background: var(--amber); }
+.disk-chip[data-level="danger"] {
+  color: var(--red);
+  background: color-mix(in srgb, var(--red-soft) 55%, var(--raised));
+  border-color: color-mix(in srgb, var(--red) 42%, var(--line));
+}
+.disk-chip[data-level="danger"] i { background: var(--red); }
+.server-mgr-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding-top: 2px;
+}

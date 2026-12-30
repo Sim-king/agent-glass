@@ -593,7 +593,7 @@ $os0=Get-CimInstance Win32_OperatingSystem
 $cores=[int](Get-CimInstance Win32_ComputerSystem).NumberOfLogicalProcessors
 $pc=[int]((@(Get-CimInstance Win32_Processor)|Measure-Object -Property NumberOfCores -Sum).Sum)
 if($pc -le 0){$pc=$null}
-$tMb=[int]($os0.TotalVisibleMemorySize/1024);$boot=$os0.LastBootUpTime;$lw=@();$wOk=$false
+$tMb=[int]($os0.TotalVisibleMemorySize/1024);$boot=$os0.LastBootUpTime;$lw=@();$wOk=$false;$ld=@()
 $sRe='^(fdtd|mode-|varfdtd|device-|charge-|heat-|dgtd-|feem-|comsol|cslaunch|ansys|hfss|hf3d|g3dmesher|comengine|maxwell|matlab|cst|python|mpiexec|hydra_pmi|julia|octave|lmp|vasp|gromacs)'
 $nRe='^(system|registry|memory compression|msmpeng|explorer|search|dwm|csrss|svchost|msedge|chrome|firefox|sunlogin|awesun|todesk|gameviewer|powershell|pwsh|conhost|sshd|ds bot|startmenu|phoneexperience|mspcmanager|taskmgr|ansyslmd|ansyscl|ansysli|lmgrd|hasplms)'
 $hasCwd=$false
@@ -614,7 +614,8 @@ $wm=@{}
 foreach($x in $ps){$id0=[int]$x.ProcessId;if($id0 -eq $PID){continue};$nm="$($x.Name)";if(!$nm){continue};$st=($nm -replace '\.exe$','').ToLower();if($st -match $nRe){continue};$mb=[math]::Round([double]$x.WorkingSetSize/1MB,1);if(!($st -match $sRe -or $mb -ge 512)){continue};$cs0=if($x.CommandLine){[string]$x.CommandLine}else{''};$pc0='';$pp=[int]$x.ParentProcessId;if($pp -and $bp[$pp] -and $bp[$pp].CommandLine){$pc0=[string]$bp[$pp].CommandLine};$cw0=if($hasCwd){try{[AgCwd]::Get($id0)}catch{''}}else{''};$pcw0=if($hasCwd -and !$cw0 -and $pp){try{[AgCwd]::Get($pp)}catch{''}}else{''};$ts=if($tt[$id0]){$tt[$id0]}else{''};$gk="$($nm.ToLower())|$(if($cs0.Length -gt 120){$cs0.Substring(0,120)}else{$cs0})|$cw0";if(!$wm[$gk]){$wm[$gk]=@{name=$nm;count=1;mem_mb=$mb;cmd=if($cs0.Length -gt 240){$cs0.Substring(0,240)}else{$cs0};parent_cmd=if($pc0.Length -gt 240){$pc0.Substring(0,240)}else{$pc0};cwd=if($cw0.Length -gt 240){$cw0.Substring(0,240)}else{$cw0};parent_cwd=if($pcw0.Length -gt 240){$pcw0.Substring(0,240)}else{$pcw0};title=if($ts.Length -gt 120){$ts.Substring(0,120)}else{$ts}}}else{$e=$wm[$gk];$e.count+=1;$e.mem_mb=[math]::Round($e.mem_mb+$mb,1);if(!$e.cwd -and $cw0){$e.cwd=if($cw0.Length -gt 240){$cw0.Substring(0,240)}else{$cw0}};if(!$e.parent_cwd -and $pcw0){$e.parent_cwd=if($pcw0.Length -gt 240){$pcw0.Substring(0,240)}else{$pcw0}};if(!$e.title -and $ts){$e.title=if($ts.Length -gt 120){$ts.Substring(0,120)}else{$ts}}}}
 $lw=@($wm.Values|Sort-Object -Property @{Expression={[double]$_.mem_mb};Descending=$true}|Select-Object -First 8);$wOk=$true
 }catch{$lw=@();$wOk=$false}}
-@{ok=$true;host="$($os0.CSName)";cpu_percent=$u;cpu_utility=$u;cpu_time=$tm;cpu_source=$src;cores=$cores;physical_cores=$pc;logical_processors=$cores;mem_total_mb=$tMb;mem_used_mb=$uMb;mem_available_mb=$aMb;mem_committed_mb=$cMb;mem_percent=$mPct;uptime_hours=$up;workloads=@($lw);workloads_ok=$wOk}|ConvertTo-Json -Compress -Depth 4;[Console]::Out.Flush()
+if($i%6 -eq 0){try{$ld=@(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3"|Where-Object{$_.Size -gt 0}|Sort-Object DeviceID|Select-Object -First 8|ForEach-Object{$t=[double]$_.Size/1GB;$f=[double]$_.FreeSpace/1GB;@{drive="$($_.DeviceID)";free_gb=[math]::Round($f,1);total_gb=[math]::Round($t,1);used_percent=if($t -gt 0){[int][math]::Round((($t-$f)/$t)*100)}else{0}}})}catch{$ld=@()}}
+@{ok=$true;host="$($os0.CSName)";cpu_percent=$u;cpu_utility=$u;cpu_time=$tm;cpu_source=$src;cores=$cores;physical_cores=$pc;logical_processors=$cores;mem_total_mb=$tMb;mem_used_mb=$uMb;mem_available_mb=$aMb;mem_committed_mb=$cMb;mem_percent=$mPct;uptime_hours=$up;workloads=@($lw);workloads_ok=$wOk;disks=@($ld)}|ConvertTo-Json -Compress -Depth 4;[Console]::Out.Flush()
 if(__SLEEP__ -gt 0 -and $i -lt (__MAX__-1)){Start-Sleep -Seconds __SLEEP__}
 }
 """
@@ -744,6 +745,49 @@ def metrics_check(cfg: dict, ssh_exe: str | None = None, timeout: float | None =
         return base
     detail = (err or out).strip() or "无输出"
     base["error"] = f"资源查询失败：{classify_ssh_error(detail) if rc != 0 else detail[:160]}"
+    return base
+
+
+DISK_PS_SCRIPT = r"""
+$ProgressPreference='SilentlyContinue';$ErrorActionPreference='SilentlyContinue'
+try{[Console]::OutputEncoding=[Text.Encoding]::UTF8}catch{}
+$ld=@(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3"|Where-Object{$_.Size -gt 0}|Sort-Object DeviceID|Select-Object -First 8|ForEach-Object{$t=[double]$_.Size/1GB;$f=[double]$_.FreeSpace/1GB;@{drive="$($_.DeviceID)";free_gb=[math]::Round($f,1);total_gb=[math]::Round($t,1);used_percent=if($t -gt 0){[int][math]::Round((($t-$f)/$t)*100)}else{0}}})
+@{ok=$true;disks=@($ld)}|ConvertTo-Json -Compress -Depth 4
+"""
+
+
+def disk_check(cfg: dict, ssh_exe: str | None = None, timeout: float | None = None, *, register_proc=None) -> dict:
+    """通过 SSH 一次性查询远端 Windows 各固定磁盘剩余空间。"""
+    base = {"ok": False, "timestamp": time.time(), "time": _now(), "ms": 0, "disks": [], "error": ""}
+    ssh_exe = ssh_exe or find_ssh_exe()
+    if not ssh_exe:
+        base["error"] = "找不到 ssh.exe"
+        return base
+
+    timeout = timeout or min(20, max(8, cfg.get("ssh_timeout_seconds", 12) + 4))
+    script = "\n".join(line.strip() for line in DISK_PS_SCRIPT.strip().splitlines() if line.strip())
+    remote_cmd = build_ps_remote_cmd(script)
+    rc, ms, out, err, failure = _run_ssh(cfg, ssh_exe, remote_cmd, timeout, register_proc=register_proc)
+    base["ms"] = ms
+    if rc is None:
+        base["error"] = failure
+        return base
+
+    base["timestamp"] = time.time()
+    data = _extract_json(out)
+    if rc == 0 and isinstance(data, dict) and data.get("ok"):
+        raw = data.get("disks")
+        if isinstance(raw, dict):
+            raw = [raw]
+        base["ok"] = True
+        base["disks"] = raw if isinstance(raw, list) else []
+        base["time"] = _now()
+        return base
+    if isinstance(data, dict) and data.get("error"):
+        base["error"] = str(data["error"])
+        return base
+    detail = (err or out).strip() or "无输出"
+    base["error"] = f"磁盘查询失败：{classify_ssh_error(detail) if rc != 0 else detail[:160]}"
     return base
 
 
